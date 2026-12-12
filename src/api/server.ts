@@ -11,6 +11,7 @@ import type { Db } from '../db/client.js';
 import type { ScrapeJobData, ScrapeJobResult } from '../queue/queues.js';
 import { logger as rootLogger, type Logger } from '../shared/logger.js';
 import { withTimeout } from '../shared/timeout.js';
+import { sites } from '../sites/index.js';
 import { feedRoutes } from './routes/feeds.js';
 import { itemRoutes } from './routes/items.js';
 import { jobRoutes } from './routes/jobs.js';
@@ -45,6 +46,28 @@ export async function buildServer(deps: ApiDeps) {
     const status = (err as { statusCode?: number }).statusCode ?? 500;
     if (status >= 500) req.log.error({ err }, 'request failed');
     return reply.status(status).send({ error: status >= 500 ? 'Internal Server Error' : (err as Error).name, message: (err as Error).message });
+  });
+
+  // Index: a browser hitting the root gets a map of the API instead of a bare 404.
+  app.get('/', async () => {
+    const base = deps.publicBaseUrl.replace(/\/$/, '');
+    return {
+      service: 'scraper-service',
+      endpoints: {
+        health: 'GET /health',
+        createJob: 'POST /jobs  {"target":"<site>"} or {"urls":[...]}  (optional Idempotency-Key header)',
+        jobStatus: 'GET /jobs/:id',
+        items: 'GET /items?site=&q=&minPrice=&maxPrice=&since=&updatedSince=&limit=&cursor=',
+        feed: 'GET /feeds/:site.xml',
+      },
+      sites: Object.values(sites).map((s) => ({
+        name: s.name,
+        title: s.title,
+        homepage: s.homepage,
+        items: `${base}/items?site=${s.name}`,
+        feed: `${base}/feeds/${s.name}.xml`,
+      })),
+    };
   });
 
   // Health check for Fly/Railway: verifies both backing services are reachable.

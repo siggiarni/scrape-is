@@ -67,6 +67,18 @@ afterAll(async () => {
   await pg.close();
 });
 
+describe('GET /', () => {
+  it('lists the endpoints and registered sites instead of a 404', async () => {
+    const res = await app.inject('/');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      service: 'scraper-service',
+      endpoints: { health: 'GET /health' },
+      sites: [{ name: 'ruv', feed: 'http://test.local/feeds/ruv.xml', items: 'http://test.local/items?site=ruv' }],
+    });
+  });
+});
+
 describe('GET /health', () => {
   it('reports ok when postgres and redis respond', async () => {
     const res = await app.inject('/health');
