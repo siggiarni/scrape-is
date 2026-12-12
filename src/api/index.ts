@@ -1,10 +1,14 @@
 import { closeDb, db } from '../db/client.js';
-import { closeRedis, redis } from '../queue/connection.js';
-import { scrapeQueue } from '../queue/queues.js';
+import { closeRedis, createRedis } from '../queue/connection.js';
+import { createScrapeQueue } from '../queue/queues.js';
 import { config } from '../shared/config.js';
 import { logger } from '../shared/logger.js';
 import { withTimeout } from '../shared/timeout.js';
 import { buildServer } from './server.js';
+
+// Fail-fast connection: when Redis is down, enqueue and /health error out instead of hanging.
+const redis = createRedis('api', 'api');
+const scrapeQueue = createScrapeQueue(redis);
 
 const app = await buildServer({
   db,

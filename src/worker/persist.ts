@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { items, jobs, rawPages } from '../db/schema.js';
 import type { BaseItem } from '../sites/types.js';
@@ -62,13 +62,47 @@ export class Persistence {
       .where(eq(jobs.id, jobId));
   }
 
+  /** Job went back to the queue without failing (e.g. interrupted by a worker shutdown). */
+  async requeue(jobId: string, note: string): Promise<void> {
+    await this.db.update(jobs).set({ status: 'queued', error: note }).where(eq(jobs.id, jobId));
+  }
+
   /** Make sure scheduler-created jobs (which bypass the API) have a row. */
   async ensureJob(row: typeof jobs.$inferInsert): Promise<void> {
     await this.db.insert(jobs).values(row).onConflictDoNothing();
   }
 
-  async saveRawPage(page: typeof rawPages.$inferInsert): Promise<void> {
-    await this.db.insert(rawPages).values(page);
+  /**
+   * Store a fetched body. If it is identical to the newest stored version for this URL, only bump
+   * last_fetched_at. Otherwise insert it and prune to the newest `keep` versions.
+   * Returns whether a new version was stored.
+   */
+  async saveRawPage(page: Omit<typeof rawPages.$inferInsert, 'bodyHash'>, keep: number): Promise<boolean> {
+    const bodyHash = createHash('sha256').update(page.body).digest('hex');
+    const now = new Date();
+    const [latest] = await this.db
+      .select({ id: rawPages.id, bodyHash: rawPages.bodyHash })
+      .from(rawPages)
+      .where(and(eq(rawPages.site, page.site), eq(rawPages.url, page.url)))
+      .orderBy(desc(rawPages.fetchedAt), desc(rawPages.id))
+      .limit(1);
+
+    if (latest?.bodyHash === bodyHash) {
+      await this.db.update(rawPages).set({ lastFetchedAt: now }).where(eq(rawPages.id, latest.id));
+      return false;
+    }
+
+    await this.db.insert(rawPages).values({ ...page, bodyHash, fetchedAt: now, lastFetchedAt: now });
+    await this.db.execute(sql`
+      DELETE FROM ${rawPages}
+      WHERE ${rawPages.site} = ${page.site} AND ${rawPages.url} = ${page.url}
+        AND ${rawPages.id} NOT IN (
+          SELECT ${rawPages.id} FROM ${rawPages}
+          WHERE ${rawPages.site} = ${page.site} AND ${rawPages.url} = ${page.url}
+          ORDER BY ${rawPages.fetchedAt} DESC, ${rawPages.id} DESC
+          LIMIT ${keep}
+        )`);
+    return true;
   }
 
   /** Upsert items; returns how many were new and how many changed content. */

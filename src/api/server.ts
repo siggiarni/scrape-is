@@ -20,6 +20,8 @@ export interface ApiDeps {
   queue: Pick<Queue<ScrapeJobData, ScrapeJobResult>, 'add' | 'getJob'>;
   pingRedis: () => Promise<unknown>;
   publicBaseUrl: string;
+  /** Upper bound on queue.add; BullMQ otherwise waits indefinitely for Redis to become ready. */
+  enqueueTimeoutMs?: number;
   logger?: Logger | false;
 }
 

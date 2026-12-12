@@ -61,7 +61,11 @@ export const items = pgTable(
   ],
 );
 
-/** Raw responses, kept separately so pages can be re-parsed without refetching. */
+/**
+ * Raw responses, kept separately so pages can be re-parsed without refetching.
+ * One row per distinct body per URL: a re-fetch with an identical body only bumps last_fetched_at, and only
+ * the newest RAW_PAGES_KEEP versions per URL are retained, so the table stays bounded.
+ */
 export const rawPages = pgTable(
   'raw_pages',
   {
@@ -72,7 +76,9 @@ export const rawPages = pgTable(
     httpStatus: integer('http_status'),
     contentType: text('content_type'),
     body: text('body').notNull(),
+    bodyHash: text('body_hash').notNull(),
     fetchedAt: tz('fetched_at').notNull().defaultNow(),
+    lastFetchedAt: tz('last_fetched_at').notNull().defaultNow(),
   },
   (t) => [index('raw_pages_site_url_fetched_idx').on(t.site, t.url, t.fetchedAt.desc()), index('raw_pages_job_idx').on(t.jobId)],
 );

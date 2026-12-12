@@ -1,24 +1,27 @@
-import { UnrecoverableError, Worker, type Job } from 'bullmq';
+import { DelayedError, UnrecoverableError, Worker, type Job } from 'bullmq';
 import { closeDb, db } from '../db/client.js';
-import { closeRedis, createRedis, redis } from '../queue/connection.js';
-import { SCRAPE_QUEUE, ScrapeJobDataSchema, scrapeQueue, type ScrapeJobData, type ScrapeJobResult } from '../queue/queues.js';
+import { closeRedis, createRedis } from '../queue/connection.js';
+import { createScrapeQueue, SCRAPE_QUEUE, ScrapeJobDataSchema, type ScrapeJobData, type ScrapeJobResult } from '../queue/queues.js';
 import { config } from '../shared/config.js';
 import { logger } from '../shared/logger.js';
 import { withTimeout } from '../shared/timeout.js';
 import { DomainRateLimiter, RobotsChecker } from '../shared/rate-limit.js';
 import { getSite } from '../sites/index.js';
 import { Persistence } from './persist.js';
-import { runScrape } from './run.js';
+import { runScrape, ShutdownError } from './run.js';
 import { syncSchedules } from './scheduler.js';
 import { assessQuality } from './validate.js';
 
 const log = logger.child({ role: 'worker' });
+/** Non-blocking commands (rate limiter, schedulers). The BullMQ Worker gets its own blocking connection below. */
+const redis = createRedis('worker-commands', 'worker');
+const scrapeQueue = createScrapeQueue(redis);
 const persistence = new Persistence(db);
 const limiter = new DomainRateLimiter(redis);
 const robots = new RobotsChecker(limiter);
 const shutdown = new AbortController();
 
-async function processScrape(job: Job<ScrapeJobData, ScrapeJobResult>): Promise<ScrapeJobResult> {
+async function processScrape(job: Job<ScrapeJobData, ScrapeJobResult>, token?: string): Promise<ScrapeJobResult> {
   const data = ScrapeJobDataSchema.parse(job.data);
   const site = getSite(data.site);
   if (!site) throw new UnrecoverableError(`unknown site "${data.site}"`);
@@ -32,17 +35,30 @@ async function processScrape(job: Job<ScrapeJobData, ScrapeJobResult>): Promise<
   await persistence.markRunning(jobId, job.attemptsMade + 1);
   jobLog.info({ urls: urls.length, renderer: site.crawler.renderer }, 'scrape started');
 
-  const stats = await runScrape({
-    jobId,
-    site,
-    urls,
-    followLinks: data.followLinks ?? !data.urls,
-    limiter,
-    robots,
-    persistence,
-    log: jobLog,
-    signal: shutdown.signal,
-  });
+  let stats;
+  try {
+    stats = await runScrape({
+      jobId,
+      site,
+      urls,
+      followLinks: data.followLinks ?? !data.urls,
+      limiter,
+      robots,
+      persistence,
+      log: jobLog,
+      signal: shutdown.signal,
+    });
+  } catch (err) {
+    if (err instanceof ShutdownError) {
+      // A deploy/restart is not the job's fault: put it back without consuming an attempt
+      // (moveToDelayed skips the attempt counter), so it can't be failed permanently by routine restarts.
+      await job.moveToDelayed(Date.now() + 5_000, token);
+      await persistence.requeue(jobId, 'interrupted by worker shutdown; rescheduled');
+      jobLog.info('crawl interrupted by shutdown; job rescheduled without using an attempt');
+      throw new DelayedError();
+    }
+    throw err;
+  }
 
   if (stats.pagesFetched === 0 && stats.pagesFailed > 0) {
     throw new Error(`all ${stats.pagesFailed} page(s) failed to load`); // retried by BullMQ
@@ -57,7 +73,7 @@ async function processScrape(job: Job<ScrapeJobData, ScrapeJobResult>): Promise<
   return result;
 }
 
-const workerConnection = createRedis('worker');
+const workerConnection = createRedis('worker', 'blocking');
 const worker = new Worker<ScrapeJobData, ScrapeJobResult>(SCRAPE_QUEUE, processScrape, {
   connection: workerConnection,
   concurrency: config.WORKER_CONCURRENCY,
@@ -76,7 +92,7 @@ let stopping = false;
 async function stop(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
-  log.info({ signal }, 'shutting down: interrupting active crawls, they will be retried');
+  log.info({ signal }, 'shutting down: interrupting active crawls, they will be rescheduled');
 
   const forceTimer = setTimeout(() => {
     log.error('graceful shutdown timed out, forcing exit');
@@ -84,7 +100,8 @@ async function stop(signal: string): Promise<void> {
   }, config.SHUTDOWN_TIMEOUT_MS + 5_000);
   forceTimer.unref();
 
-  // Stop pulling new jobs, abort running crawls (they throw ShutdownError → job is retried), then wait.
+  // Stop pulling new jobs, abort running crawls (ShutdownError → job is moved back to delayed without
+  // using an attempt), then wait.
   const closing = worker.close();
   shutdown.abort();
   const timedOut = await Promise.race([

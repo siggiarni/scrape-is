@@ -42,14 +42,14 @@ test/              parser tests on saved HTML fixtures; API + persistence tests 
 |-------------|---------|
 | `jobs`      | One row per scrape: `status`, `trigger` (api/schedule), `stats`, `flagged` + `flag_reason`, `error`. The id matches the BullMQ job id. |
 | `items`     | One row per `(site, url)`: `title`, `price`, `currency`, plus site-specific fields in `data` (jsonb). Timestamps: `first_seen_at`, `updated_at` (last time the content hash changed), `last_seen_at`. |
-| `raw_pages` | The raw body of every fetched page (`STORE_RAW_HTML=true`), for re-parsing. |
+| `raw_pages` | Raw bodies for re-parsing (`STORE_RAW_HTML=true`). Stores one row per *distinct* body per URL: an identical re-fetch only bumps `last_fetched_at`. Only the newest `RAW_PAGES_KEEP` (default 3) versions per URL are kept, so the table's size is bounded by the number of URLs, not by the number of runs. |
 
 `updatedAt`: books.toscrape.com has no per-item modification date, so `updated_at` is the time the scraped content last changed. A site module that does expose one can return `sourceUpdatedAt`.
 
 ## Crawling etiquette
 
-- **robots.txt** is checked for every URL before it is enqueued, including start URLs and discovered links. Following RFC 9309, a 4xx robots.txt allows everything, and a 5xx or network error disallows everything for 5 minutes. A `Crawl-delay` larger than the configured rate is honoured.
-- **Rate limit per domain**, default 1 request per 2 s (`RATE_LIMIT_MS`), with per-domain overrides via `RATE_LIMITS='{"host":ms}'`. Slots are claimed atomically in Redis using Redis server time, so the limit holds across any number of worker processes and jobs.
+- **robots.txt** is checked for every URL before it is enqueued, including start URLs and discovered links. Following RFC 9309, a 4xx robots.txt allows everything, and a 5xx or network error means nothing may be fetched. That second case is treated as *temporary*: if it blocks every start URL, the job fails with a retryable error (BullMQ retries it with backoff, re-fetching robots.txt), and if it blocks only some discovered pages, the job is flagged as incomplete. A `Crawl-delay` larger than the configured rate is honoured.
+- **Rate limit per domain**, default 1 request per 2 s (`RATE_LIMIT_MS`), with per-domain overrides via `RATE_LIMITS='{"host":ms}'`. Slots are claimed atomically in Redis using Redis server time, so the limit holds across any number of worker processes and jobs. A slot is claimed only when it is free *now*: a request that gives up waiting never burns one. Per-job concurrency and Crawlee's navigation timeout are sized from the host's interval, so slow hosts (e.g. `Crawl-delay: 30`) are crawled one request at a time instead of timing out.
 - **Honest User-Agent** via `USER_AGENT`. Set it to something that identifies you and includes a contact URL or email. In Playwright mode, the custom UA also turns off Crawlee's browser fingerprinting.
 
 ## Data quality: catching broken selectors
@@ -59,14 +59,14 @@ Parsers return loosely typed objects, and each site's Zod schema validates them.
 - pages loaded fine but no items were extracted, or
 - more than `MALFORMED_THRESHOLD` (default 20%) of extracted items failed validation.
 
-Valid items are still saved. To find broken scrapers: `SELECT * FROM jobs WHERE flagged ORDER BY created_at DESC;`
+A run that fetched nothing at all (every start URL out of scope or disallowed by robots.txt) is also flagged, so it never looks like a successful scrape. Valid items are still saved. To find broken scrapers: `SELECT * FROM jobs WHERE flagged ORDER BY created_at DESC;`
 
 ## API
 
 | method & path | description |
 |---|---|
 | `GET /health` | 200 when Postgres and Redis respond, otherwise 503 (each check times out after 2 s) |
-| `POST /jobs` | `{"target":"example-shop"}` crawls the site's start URLs and follows pagination. `{"urls":[...], "followLinks"?: false}` scrapes specific URLs, routed to site modules by hostname (one job per site). Returns `202 {"jobs":[{id, site, status, href}]}` |
+| `POST /jobs` | `{"target":"example-shop"}` crawls the site's start URLs and follows pagination. `{"urls":[...], "followLinks"?: false}` scrapes specific URLs, routed to site modules by hostname (one job per site). Returns `202 {"jobs":[{id, site, status, href}]}`. The job is enqueued *before* its row is written, so a failed enqueue never leaves a phantom `queued` job. If Redis is unavailable the request fails fast with `503` (bounded at 5 s). If only some sites could be enqueued, the response includes `failed: [...]` |
 | `GET /jobs/:id` | DB record (status, stats, flagged, error) plus live BullMQ state |
 | `GET /items` | Filters: `site`, `q` (title contains), `minPrice`, `maxPrice`, `since` (firstSeenAt ≥), `updatedSince`, `limit` (1–100, default 20). Paginate with `cursor` and the returned `nextCursor` (keyset pagination, stable under inserts) |
 | `GET /feeds/:site.xml` | RSS 2.0 feed of the 50 newest items: `guid` = item URL, `pubDate` = firstSeenAt. Sends a weak `ETag` and answers `If-None-Match` with `304`; `Cache-Control: max-age=300` |
@@ -128,7 +128,7 @@ Both platforms run **two services from the same image**:
 Both services need `DATABASE_URL`, `REDIS_URL`, `USER_AGENT`, and `PUBLIC_BASE_URL` (the API's public URL, used for feed links). Every other variable has a default; see `.env.example`.
 
 **Graceful shutdown:**
-- **Worker.** On SIGTERM or SIGINT, the worker stops taking new jobs and interrupts running crawls (in-flight requests finish). Interrupted jobs fail with `ShutdownError`, and BullMQ retries them with backoff on another worker. The process then closes Redis and Postgres and exits. If that takes longer than `SHUTDOWN_TIMEOUT_MS`, the worker force-closes, and the job's lock expires so it is retried anyway.
+- **Worker.** On SIGTERM or SIGINT, the worker stops taking new jobs and interrupts running crawls (in-flight requests finish). Interrupted jobs are moved back to the queue (delayed 5 s) **without consuming a retry attempt**, so routine deploys can never fail a job permanently. The process then closes Redis and Postgres and exits. If that takes longer than `SHUTDOWN_TIMEOUT_MS`, the worker force-closes; the job's lock then expires and BullMQ's stalled-job check puts it back in the queue (note that BullMQ fails a job after it stalls more than once, so keep the platform's kill timeout above `SHUTDOWN_TIMEOUT_MS`).
 - **API.** The API stops accepting connections and drains in-flight requests before exiting.
 
 **Redis.** BullMQ needs `maxmemory-policy noeviction`. Eviction silently drops jobs.

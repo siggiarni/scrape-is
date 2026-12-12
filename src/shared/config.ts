@@ -42,6 +42,8 @@ const EnvSchema = z.object({
     .enum(['true', 'false'])
     .default('true')
     .transform((v) => v === 'true'),
+  /** Distinct body versions kept per URL in raw_pages (identical re-fetches don't add rows). */
+  RAW_PAGES_KEEP: z.coerce.number().int().positive().default(3),
   STORE_RAW_HTML: z
     .enum(['true', 'false'])
     .default('true')

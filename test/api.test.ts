@@ -15,8 +15,12 @@ import { validateItems } from '../src/worker/validate.js';
 const pg = new PGlite();
 const db = drizzle(pg, { schema });
 const enqueued: { name: string; data: unknown; opts: unknown }[] = [];
+/** 'ok' | 'reject' (Redis error) | 'hang' (Redis down: BullMQ waits for readiness forever) */
+let queueMode: 'ok' | 'reject' | 'hang' = 'ok';
 const fakeQueue = {
   add: async (name: string, data: unknown, opts: unknown) => {
+    if (queueMode === 'reject') throw new Error('Connection is closed');
+    if (queueMode === 'hang') return new Promise<never>(() => {});
     enqueued.push({ name, data, opts });
     return {} as never;
   },
@@ -31,6 +35,7 @@ beforeAll(async () => {
     queue: fakeQueue as never,
     pingRedis: async () => 'PONG',
     publicBaseUrl: 'http://test.local',
+    enqueueTimeoutMs: 200,
     logger: false,
   });
 
@@ -81,6 +86,21 @@ describe('POST /jobs', () => {
     expect((await app.inject({ method: 'POST', url: '/jobs', payload: { target: 'nope' } })).statusCode).toBe(400);
     expect((await app.inject({ method: 'POST', url: '/jobs', payload: { urls: ['not a url'] } })).statusCode).toBe(400);
     expect((await app.inject({ method: 'POST', url: '/jobs', payload: {} })).statusCode).toBe(400);
+  });
+
+  it('returns 503 and leaves no orphan "queued" row when the enqueue fails or Redis hangs', async () => {
+    const countJobs = async () => (await db.select().from(schema.jobs)).length;
+    for (const mode of ['reject', 'hang'] as const) {
+      queueMode = mode;
+      const before = await countJobs();
+      const t0 = Date.now();
+      const res = await app.inject({ method: 'POST', url: '/jobs', payload: { target: 'example-shop' } });
+      queueMode = 'ok';
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toMatchObject({ failed: [{ site: 'example-shop' }] });
+      expect(Date.now() - t0).toBeLessThan(2_000); // bounded by enqueueTimeoutMs, not hanging
+      expect(await countJobs()).toBe(before);
+    }
   });
 
   it('404s for unknown job ids', async () => {

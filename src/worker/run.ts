@@ -32,6 +32,37 @@ export class ShutdownError extends Error {
   }
 }
 
+/** robots.txt couldn't be fetched for any start URL (5xx / network error). Temporary: the job should be retried. */
+export class RobotsUnavailableError extends Error {
+  constructor(origins: string[]) {
+    super(`robots.txt unavailable for ${origins.join(', ')}; nothing could be crawled`);
+  }
+}
+
+/** Upper bound on how long requests in one job queue behind each other for the domain's rate limit. */
+const IN_JOB_QUEUE_TARGET_MS = 30_000;
+/** Crawlee's own default navigation budget (the HTTP request itself), on top of any rate-limit wait. */
+const BASE_NAVIGATION_SECS = 30;
+
+/**
+ * Size per-job concurrency and timeouts from the slowest host's interval (configured rate or robots
+ * Crawl-delay). preNavigationHooks run inside Crawlee's navigation timeout, so the rate-limit wait must
+ * fit in that budget: concurrency is capped so in-job queueing stays under ~30s (1 for slow hosts), and the
+ * navigation timeout is extended by the wait budget. The limiter never reserves a slot it then abandons.
+ */
+export function crawlTiming(intervalMs: number, maxConcurrency: number) {
+  const concurrency =
+    intervalMs > 0 ? Math.max(1, Math.min(maxConcurrency, Math.floor(IN_JOB_QUEUE_TARGET_MS / intervalMs))) : maxConcurrency;
+  // Enough for every in-job peer to go first, with headroom for other jobs/workers hitting the same domain.
+  const waitBudgetMs = Math.max(60_000, 3 * intervalMs * concurrency);
+  return {
+    concurrency,
+    waitBudgetMs,
+    navigationTimeoutSecs: BASE_NAVIGATION_SECS + Math.ceil(waitBudgetMs / 1000),
+    requestHandlerTimeoutSecs: 120 + Math.ceil(waitBudgetMs / 1000),
+  };
+}
+
 /**
  * Crawl a site's URLs with Cheerio (default) or Playwright, validate what the site parser extracts,
  * persist raw pages and items, and return per-job stats.
@@ -63,10 +94,14 @@ export async function runScrape(opts: RunScrapeOptions): Promise<JobStats> {
     const out: string[] = [];
     for (const url of urls) {
       if (!inScope(url)) continue;
-      if (await robots.isAllowed(url)) out.push(url);
-      else {
+      const verdict = await robots.check(url);
+      if (verdict === 'allow') out.push(url);
+      else if (verdict === 'disallow') {
         stats.pagesSkippedByRobots++;
         log.info({ url }, 'skipped: disallowed by robots.txt');
+      } else {
+        stats.pagesSkippedRobotsUnavailable++;
+        log.warn({ url }, 'skipped: robots.txt temporarily unavailable');
       }
     }
     return out;
@@ -75,7 +110,7 @@ export async function runScrape(opts: RunScrapeOptions): Promise<JobStats> {
   const handlePage = async (url: string, body: string, httpStatus: number | undefined, contentType?: string) => {
     stats.pagesFetched++;
     if (config.STORE_RAW_HTML) {
-      await persistence.saveRawPage({ jobId, site: site.name, url, httpStatus, contentType, body });
+      await persistence.saveRawPage({ jobId, site: site.name, url, httpStatus, contentType, body }, config.RAW_PAGES_KEEP);
     }
 
     const raw = site.parse(body, url);
@@ -99,9 +134,35 @@ export async function runScrape(opts: RunScrapeOptions): Promise<JobStats> {
     log.debug({ url, items: valid.length }, 'page processed');
   };
 
+  // A (re)started job always re-checks origins whose robots.txt was unavailable last time.
+  for (const url of opts.urls) {
+    try {
+      robots.forgetUnavailable(new URL(url).origin);
+    } catch {
+      /* invalid URLs are dropped by inScope() */
+    }
+  }
+
+  // Check start URLs first: this also loads robots.txt, so any Crawl-delay is known before sizing the crawler.
+  const start = await allowed(opts.urls);
+  if (start.length === 0) {
+    await requestQueue.drop().catch(() => {});
+    if (stats.pagesSkippedRobotsUnavailable > 0) {
+      const origins = [...new Set(opts.urls.filter(inScope).map((u) => new URL(u).origin))];
+      throw new RobotsUnavailableError(origins); // retried by BullMQ
+    }
+    log.warn({ urls: opts.urls }, 'no crawlable start URLs (out of scope or disallowed by robots.txt)');
+    return stats; // flagged by assessQuality
+  }
+
+  const intervalMs = Math.max(...start.map((u) => limiter.intervalFor(new URL(u).host)));
+  const timing = crawlTiming(intervalMs, config.CRAWLER_MAX_CONCURRENCY);
+  log.debug({ intervalMs, ...timing }, 'crawl timing');
+
   const rateLimitHook = async ({ request }: { request: { url: string; headers?: Record<string, string> } }) => {
     if (signal?.aborted) throw new ShutdownError();
-    await limiter.wait(new URL(request.url).host);
+    // Gives up (and the request is retried by Crawlee) rather than taking a slot after the navigation budget.
+    await limiter.wait(new URL(request.url).host, { budgetMs: timing.waitBudgetMs, signal });
     request.headers = { ...request.headers, 'user-agent': config.USER_AGENT };
   };
 
@@ -111,9 +172,10 @@ export async function runScrape(opts: RunScrapeOptions): Promise<JobStats> {
     storageBackend,
     id: `job-${jobId.replace(/[^a-zA-Z0-9-]/g, '-')}`,
     maxRequestsPerCrawl: maxPages,
-    maxConcurrency: config.CRAWLER_MAX_CONCURRENCY,
+    maxConcurrency: timing.concurrency,
     maxRequestRetries: 2,
-    requestHandlerTimeoutSecs: 120,
+    navigationTimeoutSecs: timing.navigationTimeoutSecs,
+    requestHandlerTimeoutSecs: timing.requestHandlerTimeoutSecs,
     failedRequestHandler: async ({ request }: { request: { url: string; errorMessages: string[] } }) => {
       stats.pagesFailed++;
       log.error({ url: request.url, errors: request.errorMessages.slice(-1) }, 'request failed after retries');
@@ -145,11 +207,6 @@ export async function runScrape(opts: RunScrapeOptions): Promise<JobStats> {
   signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    const start = await allowed(opts.urls);
-    if (start.length === 0) {
-      log.warn({ urls: opts.urls }, 'no crawlable start URLs (out of scope or disallowed by robots.txt)');
-      return stats;
-    }
     await crawler.run(start);
   } finally {
     signal?.removeEventListener('abort', onAbort);
