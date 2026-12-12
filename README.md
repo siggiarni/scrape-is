@@ -1,0 +1,180 @@
+# scraper-service
+
+A polite, production-shaped web scraping service in TypeScript (Node 22+).
+
+- **Crawlee** for crawling: `CheerioCrawler` by default, `PlaywrightCrawler` only for sites that need JS rendering
+- **BullMQ + Redis** for the job queue: retries with backoff, concurrency limits, cron schedules
+- **Postgres + Drizzle** for storage, with raw responses kept in their own table so pages can be re-parsed without refetching
+- **Fastify** API: on-demand jobs, job status, item queries, and an RSS feed per site
+- **Separate processes** for the API and the worker, built from one Docker image based on the official Playwright image
+
+The bundled example site module, `example-shop`, targets [books.toscrape.com](https://books.toscrape.com), a public sandbox built for scraping practice. Its network traffic was inspected first: it's fully server-rendered (no XHR/JSON API), so it uses Cheerio.
+
+## Architecture
+
+```
+            POST /jobs                       ┌──────────────┐
+ client ──► GET /jobs/:id ──►  API  ──add──► │ Redis/BullMQ │ ◄── job schedulers (hourly cron per site)
+            GET /items          │            └──────┬───────┘
+            GET /feeds/x.xml    │                   │ jobs
+                                ▼                   ▼
+                           ┌─────────┐       ┌────────────┐   robots.txt + per-domain rate limit
+                           │Postgres │ ◄──── │   worker   │ ─────────────────────────────────► sites
+                           └─────────┘       └────────────┘
+                     jobs · items · raw_pages
+```
+
+```
+src/
+├── api/           server.ts (Fastify, /health), index.ts (entry), routes/{jobs,items,feeds}.ts
+├── worker/        worker.ts (BullMQ entry, shutdown), scheduler.ts (cron), run.ts (crawl runner),
+│                  persist.ts (DB writes), validate.ts (Zod validation + quality flagging), reparse.ts
+├── sites/         index.ts (registry), types.ts (SiteModule contract), example-shop/{crawler,parser,schema}.ts
+├── db/            client.ts, schema.ts, migrate.ts, migrations/
+├── queue/         connection.ts (Redis), queues.ts (queue name + job payload types)
+└── shared/        config.ts (Zod env), logger.ts (pino), rate-limit.ts (per-domain limiter + robots.txt), timeout.ts
+test/              parser tests on saved HTML fixtures; API + persistence tests on in-process Postgres (PGlite)
+```
+
+### Data model
+
+| table       | purpose |
+|-------------|---------|
+| `jobs`      | One row per scrape: `status`, `trigger` (api/schedule), `stats`, `flagged` + `flag_reason`, `error`. The id matches the BullMQ job id. |
+| `items`     | One row per `(site, url)`: `title`, `price`, `currency`, plus site-specific fields in `data` (jsonb). Timestamps: `first_seen_at`, `updated_at` (last time the content hash changed), `last_seen_at`. |
+| `raw_pages` | The raw body of every fetched page (`STORE_RAW_HTML=true`), for re-parsing. |
+
+`updatedAt`: books.toscrape.com has no per-item modification date, so `updated_at` is the time the scraped content last changed. A site module that does expose one can return `sourceUpdatedAt`.
+
+## Crawling etiquette
+
+- **robots.txt** is checked for every URL before it is enqueued, including start URLs and discovered links. Following RFC 9309, a 4xx robots.txt allows everything, and a 5xx or network error disallows everything for 5 minutes. A `Crawl-delay` larger than the configured rate is honoured.
+- **Rate limit per domain**, default 1 request per 2 s (`RATE_LIMIT_MS`), with per-domain overrides via `RATE_LIMITS='{"host":ms}'`. Slots are claimed atomically in Redis using Redis server time, so the limit holds across any number of worker processes and jobs.
+- **Honest User-Agent** via `USER_AGENT`. Set it to something that identifies you and includes a contact URL or email. In Playwright mode, the custom UA also turns off Crawlee's browser fingerprinting.
+
+## Data quality: catching broken selectors
+
+Parsers return loosely typed objects, and each site's Zod schema validates them. A broken selector therefore shows up as validation failures instead of a crash or silently bad data. When a job finishes, it is **flagged** (`jobs.flagged = true`, `flag_reason` set, and a pino `warn` logged) if either:
+
+- pages loaded fine but no items were extracted, or
+- more than `MALFORMED_THRESHOLD` (default 20%) of extracted items failed validation.
+
+Valid items are still saved. To find broken scrapers: `SELECT * FROM jobs WHERE flagged ORDER BY created_at DESC;`
+
+## API
+
+| method & path | description |
+|---|---|
+| `GET /health` | 200 when Postgres and Redis respond, otherwise 503 (each check times out after 2 s) |
+| `POST /jobs` | `{"target":"example-shop"}` crawls the site's start URLs and follows pagination. `{"urls":[...], "followLinks"?: false}` scrapes specific URLs, routed to site modules by hostname (one job per site). Returns `202 {"jobs":[{id, site, status, href}]}` |
+| `GET /jobs/:id` | DB record (status, stats, flagged, error) plus live BullMQ state |
+| `GET /items` | Filters: `site`, `q` (title contains), `minPrice`, `maxPrice`, `since` (firstSeenAt ≥), `updatedSince`, `limit` (1–100, default 20). Paginate with `cursor` and the returned `nextCursor` (keyset pagination, stable under inserts) |
+| `GET /feeds/:site.xml` | RSS 2.0 feed of the 50 newest items: `guid` = item URL, `pubDate` = firstSeenAt. Sends a weak `ETag` and answers `If-None-Match` with `304`; `Cache-Control: max-age=300` |
+
+```bash
+curl -X POST localhost:3000/jobs -H 'content-type: application/json' -d '{"target":"example-shop"}'
+curl localhost:3000/jobs/<id>
+curl 'localhost:3000/items?site=example-shop&maxPrice=20&limit=10'
+curl -i localhost:3000/feeds/example-shop.xml
+```
+
+## Local development
+
+```bash
+cp .env.example .env        # then set USER_AGENT to something that identifies you
+docker compose up --build   # postgres, redis, migrations, api (:3000), worker
+```
+
+Or run the app on your host against the compose databases:
+
+```bash
+docker compose up -d postgres redis
+npm install
+npm run migrate
+npm run dev:api      # terminal 1
+npm run dev:worker   # terminal 2
+```
+
+| script | |
+|---|---|
+| `npm test` | vitest: parser tests on fixtures, plus API/persistence tests on PGlite (no Docker needed) |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm run db:generate` | generate a migration after editing `src/db/schema.ts` |
+| `npm run migrate` | apply migrations |
+| `npm run reparse -- example-shop [--dry-run]` | re-run the current parser over the latest stored raw page for each URL |
+
+The scheduled scrape runs hourly by default (`SCRAPE_CRON`, UTC). Schedulers are upserted idempotently every time a worker starts, and schedulers for removed sites are deleted. Set `SCHEDULE_ENABLED=false` to turn all scheduling off.
+
+## Adding a site
+
+1. **Inspect it first.** Open DevTools → Network → Fetch/XHR and reload. If the data comes from a JSON API, scrape that instead of the HTML: point `startUrls` at the API, set `additionalMimeTypes: ['application/json']`, and have `parse` do `JSON.parse(body)`. Only use `renderer: 'playwright'` if the content exists only after JS runs and there's no API.
+2. Create `src/sites/<name>/`:
+   - `schema.ts`: extend `BaseItemSchema` (`url`, `title`, `price`, `currency`, optional `sourceUpdatedAt`) with site-specific fields, which are stored in `items.data`.
+   - `parser.ts`: `parse(body, url): unknown[]`, a pure function with no I/O.
+   - `crawler.ts`: `{ renderer, startUrls, discoverLinks?(body, url), maxPages?, additionalMimeTypes? }`.
+3. Register it in `src/sites/index.ts` (`name`, `title`, `homepage`, `domains`).
+4. Save a few real pages to `test/fixtures/<name>/` and write `test/sites/<name>.parser.test.ts`. Include a "layout changed" fixture so you know validation catches breakage.
+
+## Deployment
+
+Both platforms run **two services from the same image**:
+
+| service | command | notes |
+|---|---|---|
+| api | `node dist/api/index.js` | public, health check on `/health`, `PORT` from the platform |
+| worker | `node dist/worker/worker.js` | no public port; needs a stop timeout longer than `SHUTDOWN_TIMEOUT_MS` (25 s) |
+| migrations | `node dist/db/migrate.js` | runs as the release / pre-deploy command |
+
+Both services need `DATABASE_URL`, `REDIS_URL`, `USER_AGENT`, and `PUBLIC_BASE_URL` (the API's public URL, used for feed links). Every other variable has a default; see `.env.example`.
+
+**Graceful shutdown:**
+- **Worker.** On SIGTERM or SIGINT, the worker stops taking new jobs and interrupts running crawls (in-flight requests finish). Interrupted jobs fail with `ShutdownError`, and BullMQ retries them with backoff on another worker. The process then closes Redis and Postgres and exits. If that takes longer than `SHUTDOWN_TIMEOUT_MS`, the worker force-closes, and the job's lock expires so it is retried anyway.
+- **API.** The API stops accepting connections and drains in-flight requests before exiting.
+
+**Redis.** BullMQ needs `maxmemory-policy noeviction`. Eviction silently drops jobs.
+
+### Railway
+
+1. Create a project, then **+ New → Database → PostgreSQL** and **+ New → Database → Redis**.
+2. **+ New → GitHub repo** (this repo) for the API service. Under *Settings → Config-as-code*, set the path to `railway.api.json`. It builds the Dockerfile, runs migrations as the pre-deploy command, sets the start command, and adds the `/health` health check. Under *Networking*, generate a domain.
+3. Add the same repo again as a second service, named **worker**, with config path `railway.worker.json`. Don't give it a domain or health check.
+4. Set the variables on **both** services, using reference variables:
+   ```
+   DATABASE_URL=${{Postgres.DATABASE_URL}}
+   REDIS_URL=${{Redis.REDIS_URL}}
+   USER_AGENT=my-scraper/1.0 (+https://mysite.example/bot)
+   PUBLIC_BASE_URL=https://${{api.RAILWAY_PUBLIC_DOMAIN}}
+   ```
+   On the worker, set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30` (if `drainingSeconds` in the config file isn't picked up) so Railway waits for the graceful shutdown before killing it.
+5. Scale workers horizontally with *Replicas*. The rate limit and the schedulers are shared through Redis, so more replicas never means more requests per domain than configured.
+
+### Fly.io
+
+`fly.toml` defines **one app with two process groups** (`api`, `worker`), a `release_command` for migrations, an HTTP check on `/health` for the API only, `kill_signal = "SIGTERM"`, `kill_timeout = 30`, and a larger VM for the worker (for Chromium).
+
+```bash
+fly launch --no-deploy --copy-config          # set the app name/region in fly.toml
+fly postgres create   # or: fly mpg create (Managed Postgres); then `fly postgres attach` sets DATABASE_URL
+fly redis create      # Upstash Redis; disable eviction, then:
+fly secrets set REDIS_URL='redis://default:...@fly-xxx.upstash.io:6379' \
+                USER_AGENT='my-scraper/1.0 (+https://mysite.example/bot)' \
+                PUBLIC_BASE_URL='https://<app>.fly.dev'
+fly deploy
+fly scale count api=1 worker=2
+fly logs
+```
+
+Fly's private network is IPv6. The Redis client connects dual-stack (`family: 0`), so `*.internal` and Upstash hostnames work.
+
+## Testing & verification
+
+```bash
+npm run typecheck && npm test
+docker compose up --build
+curl localhost:3000/health
+curl -X POST localhost:3000/jobs -H 'content-type: application/json' -d '{"target":"example-shop"}'
+docker compose logs -f worker      # requests to books.toscrape.com ~2 s apart
+curl 'localhost:3000/items?site=example-shop&limit=5'
+ETAG=$(curl -sI localhost:3000/feeds/example-shop.xml | grep -i etag | cut -d' ' -f2 | tr -d '\r')
+curl -si -H "If-None-Match: $ETAG" localhost:3000/feeds/example-shop.xml | head -1   # 304
+```

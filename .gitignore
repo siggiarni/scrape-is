@@ -1,0 +1,8 @@
+node_modules
+dist
+storage
+.env
+*.log
+.DS_Store
+# needed by `npm ci` in the Dockerfile (overrides a global ignore)
+!package-lock.json

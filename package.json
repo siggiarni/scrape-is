@@ -1,0 +1,46 @@
+{
+  "name": "scraper-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev:api": "tsx watch --env-file-if-exists=.env src/api/index.ts",
+    "dev:worker": "tsx watch --env-file-if-exists=.env src/worker/worker.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start:api": "node dist/api/index.js",
+    "start:worker": "node dist/worker/worker.js",
+    "migrate": "tsx --env-file-if-exists=.env src/db/migrate.ts",
+    "migrate:prod": "node dist/db/migrate.js",
+    "db:generate": "drizzle-kit generate",
+    "reparse": "tsx --env-file-if-exists=.env src/worker/reparse.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "bullmq": "^6.7.14",
+    "cheerio": "^1.2.0",
+    "crawlee": "^4.0.0",
+    "drizzle-orm": "^0.45.4",
+    "fastify": "^5.12.9",
+    "fastify-type-provider-zod": "^7.0.0",
+    "feed": "^6.0.0",
+    "ioredis": "^6.1.1",
+    "pino": "^10.4.0",
+    "playwright": "1.66.0",
+    "postgres": "^4.3.0",
+    "robots-parser": "^3.1.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@types/node": "^26.6.12",
+    "drizzle-kit": "^0.31.11",
+    "pino-pretty": "^13.2.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

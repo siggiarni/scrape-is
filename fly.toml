@@ -1,0 +1,50 @@
+# Fly.io: one app, two process groups built from the same image.
+#   api    → public HTTP service with /health check
+#   worker → no ports, long kill timeout for graceful shutdown
+app = "scraper-service" # change me
+primary_region = "ams"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  release_command = "node dist/db/migrate.js"
+  strategy = "rolling"
+
+[env]
+  NODE_ENV = "production"
+  LOG_LEVEL = "info"
+  SHUTDOWN_TIMEOUT_MS = "25000"
+
+[processes]
+  api = "node dist/api/index.js"
+  worker = "node dist/worker/worker.js"
+
+[http_service]
+  processes = ["api"]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "10s"
+
+# Fly sends SIGINT by default; both entrypoints handle SIGTERM and SIGINT, but be explicit.
+kill_signal = "SIGTERM"
+kill_timeout = 30
+
+[[vm]]
+  processes = ["api"]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
+[[vm]]
+  processes = ["worker"]
+  size = "shared-cpu-2x"
+  memory = "2gb" # Chromium needs headroom if any site uses the Playwright renderer
