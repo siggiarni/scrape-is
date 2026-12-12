@@ -28,7 +28,7 @@ const EnvSchema = z.object({
   // Crawling etiquette
   USER_AGENT: z.string().min(1).default('scraper-service/0.1 (+https://example.com/bot; bot@example.com)'),
   RATE_LIMIT_MS: z.coerce.number().int().nonnegative().default(2000),
-  RATE_LIMITS: jsonRecord, // per-domain overrides, e.g. {"books.toscrape.com":5000}
+  RATE_LIMITS: jsonRecord, // per-domain overrides, e.g. {"www.ruv.is":5000}
   ROBOTS_CACHE_TTL_MS: z.coerce.number().int().default(60 * 60 * 1000),
   MAX_PAGES_PER_JOB: z.coerce.number().int().positive().default(100),
 

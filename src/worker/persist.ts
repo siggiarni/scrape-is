@@ -120,7 +120,10 @@ export class Persistence {
 
     await this.db
       .insert(items)
-      .values(rows.map((r) => ({ ...r, firstSeenAt: now })))
+      // Items first seen in the same batch share firstSeenAt, and listings break that tie by id DESC.
+      // Insert in reverse source order so the first item on the page (newest story, top listing) gets the
+      // highest id and comes first in /items and the RSS feed. Only new rows get ids; updates keep theirs.
+      .values(rows.map((r) => ({ ...r, firstSeenAt: now })).reverse())
       .onConflictDoUpdate({
         target: [items.site, items.url],
         set: {

@@ -1,24 +1,24 @@
 import type { SiteModule } from './types.js';
-import { crawler as exampleShopCrawler } from './example-shop/crawler.js';
-import { parse as exampleShopParse } from './example-shop/parser.js';
-import { ExampleShopItemSchema } from './example-shop/schema.js';
+import { crawler as ruvCrawler } from './ruv/crawler.js';
+import { parse as ruvParse } from './ruv/parser.js';
+import { RuvItemSchema } from './ruv/schema.js';
 
 export type { SiteModule, CrawlerConfig, BaseItem } from './types.js';
 export { BaseItemSchema } from './types.js';
 
-const exampleShop: SiteModule<typeof ExampleShopItemSchema> = {
-  name: 'example-shop',
-  title: 'Books to Scrape',
-  homepage: 'https://books.toscrape.com/',
-  domains: ['books.toscrape.com'],
-  crawler: exampleShopCrawler,
-  parse: exampleShopParse,
-  schema: ExampleShopItemSchema,
+const ruv: SiteModule<typeof RuvItemSchema> = {
+  name: 'ruv',
+  title: 'RÚV fréttir',
+  homepage: 'https://www.ruv.is/frettir',
+  domains: ['ruv.is'], // also matches www.ruv.is
+  crawler: ruvCrawler,
+  parse: ruvParse,
+  schema: RuvItemSchema,
 };
 
 /** Registry: add new sites here. */
 export const sites: Record<string, SiteModule> = {
-  [exampleShop.name]: exampleShop,
+  [ruv.name]: ruv,
 };
 
 export function getSite(name: string): SiteModule | undefined {

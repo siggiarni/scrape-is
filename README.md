@@ -8,7 +8,13 @@ A polite, production-shaped web scraping service in TypeScript (Node 22+).
 - **Fastify** API: on-demand jobs, job status, item queries, and an RSS feed per site
 - **Separate processes** for the API and the worker, built from one Docker image based on the official Playwright image
 
-The bundled example site module, `example-shop`, targets [books.toscrape.com](https://books.toscrape.com), a public sandbox built for scraping practice. Its network traffic was inspected first: it's fully server-rendered (no XHR/JSON API), so it uses Cheerio.
+The bundled example site module, `ruv`, collects the latest news from [RÚV](https://www.ruv.is/frettir), Iceland's public broadcaster: title, link and publish time for each story. The site was inspected before the module was written:
+
+- **robots.txt** allows generic crawlers everywhere except `/api/`, `/leit` (search) and the TV/radio schedules.
+- **No JSON API is used**: the front page is a Next.js app whose JSON API lives under `/api/`, which robots.txt disallows.
+- **The RSS feed is used instead**: [`/rss/frettir`](https://www.ruv.is/rss/frettir) is an allowed, structured feed of the ~40 latest stories, offered for machine consumption. So the module reads that (Cheerio in XML mode) rather than parsing article HTML. One request per run.
+
+RÚV's content belongs to RÚV. The module stores only what the public feed exposes (title, link, publish time), and is meant for personal use; check RÚV's terms before republishing anything.
 
 ## Architecture
 
@@ -29,7 +35,7 @@ src/
 ├── api/           server.ts (Fastify, /health), index.ts (entry), routes/{jobs,items,feeds}.ts
 ├── worker/        worker.ts (BullMQ entry, shutdown), scheduler.ts (cron), run.ts (crawl runner),
 │                  persist.ts (DB writes), validate.ts (Zod validation + quality flagging), reparse.ts
-├── sites/         index.ts (registry), types.ts (SiteModule contract), example-shop/{crawler,parser,schema}.ts
+├── sites/         index.ts (registry), types.ts (SiteModule contract), ruv/{crawler,parser,schema}.ts
 ├── db/            client.ts, schema.ts, migrate.ts, migrations/
 ├── queue/         connection.ts (Redis), queues.ts (queue name + job payload types)
 └── shared/        config.ts (Zod env), logger.ts (pino), rate-limit.ts (per-domain limiter + robots.txt), timeout.ts
@@ -44,7 +50,9 @@ test/              parser tests on saved HTML fixtures; API + persistence tests 
 | `items`     | One row per `(site, url)`: `title`, `price`, `currency`, plus site-specific fields in `data` (jsonb). Timestamps: `first_seen_at`, `updated_at` (last time the content hash changed), `last_seen_at`. |
 | `raw_pages` | Raw bodies for re-parsing (`STORE_RAW_HTML=true`). Stores one row per *distinct* body per URL: an identical re-fetch only bumps `last_fetched_at`. Only the newest `RAW_PAGES_KEEP` (default 3) versions per URL are kept, so the table's size is bounded by the number of URLs, not by the number of runs. |
 
-`updatedAt`: books.toscrape.com has no per-item modification date, so `updated_at` is the time the scraped content last changed. A site module that does expose one can return `sourceUpdatedAt`.
+`updatedAt` is the time the scraped content last changed (e.g. a newsroom edits a headline). A site module whose source exposes a real modification date can return `sourceUpdatedAt`. A *publish* time is not that: the RÚV module keeps it as `publishedAt` in `data`. News items have no price, so `price`/`currency` are null for `ruv`.
+
+Switching from the earlier `example-shop` (books.toscrape.com) module? Its scheduler is removed automatically on the next worker start. Its old rows stay until you delete them: `DELETE FROM items WHERE site = 'example-shop'; DELETE FROM raw_pages WHERE site = 'example-shop';`
 
 ## Crawling etiquette
 
@@ -66,16 +74,16 @@ A run that fetched nothing at all (every start URL out of scope or disallowed by
 | method & path | description |
 |---|---|
 | `GET /health` | 200 when Postgres and Redis respond, otherwise 503 (each check times out after 2 s) |
-| `POST /jobs` | `{"target":"example-shop"}` crawls the site's start URLs and follows pagination. `{"urls":[...], "followLinks"?: false}` scrapes specific URLs, routed to site modules by hostname (one job per site). Returns `202 {"jobs":[{id, site, status, href}]}`. The job is enqueued *before* its row is written, so a failed enqueue never leaves a phantom `queued` job. If Redis is unavailable the request fails fast with `503` (bounded at about 7 s: the enqueue timeout plus a check that the job did not land anyway). If only some sites could be enqueued, the response includes `failed: [...]` (with each job id, since a slow enqueue can still land). Send an `Idempotency-Key` header to make retries safe: the same key maps to the same job, so a retried request never creates a duplicate |
+| `POST /jobs` | `{"target":"ruv"}` crawls the site's start URLs (and follows links if the site defines `discoverLinks`). `{"urls":[...], "followLinks"?: false}` scrapes specific URLs, routed to site modules by hostname (one job per site). Returns `202 {"jobs":[{id, site, status, href}]}`. The job is enqueued *before* its row is written, so a failed enqueue never leaves a phantom `queued` job. If Redis is unavailable the request fails fast with `503` (bounded at about 7 s: the enqueue timeout plus a check that the job did not land anyway). If only some sites could be enqueued, the response includes `failed: [...]` (with each job id, since a slow enqueue can still land). Send an `Idempotency-Key` header to make retries safe: the same key maps to the same job, so a retried request never creates a duplicate |
 | `GET /jobs/:id` | DB record (status, stats, flagged, error) plus live BullMQ state. If the record hasn't been written yet, the status is built from the queue |
 | `GET /items` | Filters: `site`, `q` (title contains), `minPrice`, `maxPrice`, `since` (firstSeenAt ≥), `updatedSince`, `limit` (1–100, default 20). Paginate with `cursor` and the returned `nextCursor` (keyset pagination, stable under inserts) |
 | `GET /feeds/:site.xml` | RSS 2.0 feed of the 50 newest items: `guid` = item URL, `pubDate` = firstSeenAt. Sends a weak `ETag` and answers `If-None-Match` with `304`; `Cache-Control: max-age=300` |
 
 ```bash
-curl -X POST localhost:3000/jobs -H 'content-type: application/json' -d '{"target":"example-shop"}'
+curl -X POST localhost:3000/jobs -H 'content-type: application/json' -d '{"target":"ruv"}'
 curl localhost:3000/jobs/<id>
-curl 'localhost:3000/items?site=example-shop&maxPrice=20&limit=10'
-curl -i localhost:3000/feeds/example-shop.xml
+curl 'localhost:3000/items?site=ruv&q=reykjav&limit=10'
+curl -i localhost:3000/feeds/ruv.xml
 ```
 
 ## Local development
@@ -101,7 +109,7 @@ npm run dev:worker   # terminal 2
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run db:generate` | generate a migration after editing `src/db/schema.ts` |
 | `npm run migrate` | apply migrations |
-| `npm run reparse -- example-shop [--dry-run]` | re-run the current parser over the latest stored raw page for each URL |
+| `npm run reparse -- ruv [--dry-run]` | re-run the current parser over the latest stored raw page for each URL |
 
 The scheduled scrape runs hourly by default (`SCRAPE_CRON`, UTC). Schedulers are upserted idempotently every time a worker starts, and schedulers for removed sites are deleted. Set `SCHEDULE_ENABLED=false` to turn all scheduling off.
 
@@ -172,9 +180,9 @@ Fly's private network is IPv6. The Redis client connects dual-stack (`family: 0`
 npm run typecheck && npm test
 docker compose up --build
 curl localhost:3000/health
-curl -X POST localhost:3000/jobs -H 'content-type: application/json' -d '{"target":"example-shop"}'
-docker compose logs -f worker      # requests to books.toscrape.com ~2 s apart
-curl 'localhost:3000/items?site=example-shop&limit=5'
-ETAG=$(curl -sI localhost:3000/feeds/example-shop.xml | grep -i etag | cut -d' ' -f2 | tr -d '\r')
-curl -si -H "If-None-Match: $ETAG" localhost:3000/feeds/example-shop.xml | head -1   # 304
+curl -X POST localhost:3000/jobs -H 'content-type: application/json' -d '{"target":"ruv"}'
+docker compose logs -f worker      # robots.txt, then the feed: 1 request per run
+curl 'localhost:3000/items?site=ruv&limit=5'
+ETAG=$(curl -sI localhost:3000/feeds/ruv.xml | grep -i etag | cut -d' ' -f2 | tr -d '\r')
+curl -si -H "If-None-Match: $ETAG" localhost:3000/feeds/ruv.xml | head -1   # 304
 ```

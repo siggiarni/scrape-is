@@ -265,8 +265,8 @@ describe('runScrape robots.txt handling', () => {
     db = drizzle(pg, { schema });
     await migrate(db, { migrationsFolder });
     await db.insert(schema.jobs).values([
-      { id: 'r1', site: 'example-shop', trigger: 'api', urls: [] },
-      { id: 'r2', site: 'example-shop', trigger: 'api', urls: [] },
+      { id: 'r1', site: 'ruv', trigger: 'api', urls: [] },
+      { id: 'r2', site: 'ruv', trigger: 'api', urls: [] },
     ]);
     server = createServer((req, res) => {
       if (req.url === '/robots.txt') {
@@ -284,12 +284,12 @@ describe('runScrape robots.txt handling', () => {
   });
 
   const run = (jobId: string) => {
-    const site = { ...getSite('example-shop')!, domains: ['127.0.0.1'] };
+    const site = { ...getSite('ruv')!, domains: ['127.0.0.1'] };
     const limiter = new DomainRateLimiter(mockRedis(), 0, {});
     return runScrape({
       jobId,
       site,
-      urls: [`${base}/catalogue/page-1.html`],
+      urls: [`${base}/rss/frettir`],
       followLinks: false,
       limiter,
       robots: new RobotsChecker(limiter),
@@ -363,14 +363,15 @@ describe('runScrape per-host timing and shutdown', () => {
     limiter?: DomainRateLimiter;
   }) => {
     const jobId = `h${++jobN}`;
-    await db.insert(schema.jobs).values({ id: jobId, site: 'example-shop', trigger: 'api', urls: [] });
-    const base = getSite('example-shop')!;
+    await db.insert(schema.jobs).values({ id: jobId, site: 'ruv', trigger: 'api', urls: [] });
+    const base = getSite('ruv')!;
     const site = {
       ...base,
       domains: ['127.0.0.1', 'localhost'],
       parse: () => [],
       crawler: {
         ...base.crawler,
+        maxPages: 100, // the registered RÚV module reads a single feed page; these tests crawl several
         discoverLinks: (_b: string, url: string) =>
           url.includes('127.0.0.1') ? Array.from({ length: o.pages }, (_, i) => `http://localhost:${port}/p${i}`) : [],
       },
