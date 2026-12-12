@@ -4,7 +4,7 @@ import type { Db } from '../db/client.js';
 import { items, jobs, rawPages } from '../db/schema.js';
 import type { BaseItem } from '../sites/types.js';
 
-const BASE_KEYS = new Set(['url', 'title', 'price', 'currency', 'sourceUpdatedAt']);
+const BASE_KEYS = new Set(['url', 'title', 'sourceUpdatedAt']);
 
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -25,8 +25,6 @@ export function toRow(site: string, item: BaseItem, jobId: string, now: Date) {
     site,
     url: item.url,
     title: item.title,
-    price: item.price,
-    currency: item.currency,
     data,
     contentHash: createHash('sha256').update(stableStringify(hashed)).digest('hex').slice(0, 32),
     updatedAt: item.sourceUpdatedAt ?? now,
@@ -128,8 +126,6 @@ export class Persistence {
         target: [items.site, items.url],
         set: {
           title: sql`excluded.title`,
-          price: sql`excluded.price`,
-          currency: sql`excluded.currency`,
           data: sql`excluded.data`,
           contentHash: sql`excluded.content_hash`,
           updatedAt: sql`CASE WHEN ${items.contentHash} IS DISTINCT FROM excluded.content_hash THEN excluded.updated_at ELSE ${items.updatedAt} END`,

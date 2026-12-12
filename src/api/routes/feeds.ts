@@ -37,12 +37,10 @@ export function renderFeed(site: SiteModule, rows: Item[], selfUrl: string): str
     copyright: `Content © ${new URL(site.homepage).hostname}`,
   });
   for (const r of rows) {
-    const price = r.price !== null ? `${r.price.toFixed(2)}${r.currency ? ` ${r.currency}` : ''}` : null;
     feed.addItem({
       title: r.title,
       link: r.url, // no explicit guid → feed emits <guid isPermaLink="true">url</guid>
       date: r.firstSeenAt, // → <pubDate>
-      description: price ? `Price: ${price}` : undefined,
     });
   }
   return feed.rss2();

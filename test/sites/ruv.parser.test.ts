@@ -17,8 +17,6 @@ describe('ruv parser (RSS feed)', () => {
     expect(valid[0]).toEqual({
       url: 'https://www.ruv.is/frettir/erlent/2026-12-12-tugthusundir-motmaeltu-stjorn-afd-495832/',
       title: 'Tugþúsundir mótmæltu stjórn AfD',
-      price: null,
-      currency: null,
       publishedAt: new Date('2026-12-12T22:28:07Z'),
     });
   });
@@ -58,7 +56,7 @@ describe('ruv parser (RSS feed)', () => {
   });
 
   it('rejects items whose link is not on ruv.is', () => {
-    const r = RuvItemSchema.safeParse({ url: 'https://evil.example/x', title: 't', price: null, currency: null, publishedAt: 'Sat, 12 Dec 2026 22:28:07 +0000' });
+    const r = RuvItemSchema.safeParse({ url: 'https://evil.example/x', title: 't', publishedAt: 'Sat, 12 Dec 2026 22:28:07 +0000' });
     expect(r.success).toBe(false);
   });
 });

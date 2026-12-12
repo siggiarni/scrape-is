@@ -200,22 +200,9 @@ describe('GET /items', () => {
   it('searches titles case-insensitively (Icelandic too) and returns site-specific fields', async () => {
     const q = (await app.inject({ url: '/items', query: { site: 'ruv', q: 'MÓTMÆLTU' } })).json().items;
     expect(q.map((i: { title: string }) => i.title)).toEqual(['Tugþúsundir mótmæltu stjórn AfD']);
-    expect(q[0]).toMatchObject({ price: null, data: { publishedAt: '2026-12-12T22:28:07.000Z' } });
-  });
-
-  it('filters by price (generic API; news items have none, so seed a priced test site)', async () => {
-    await new Persistence(db).upsertItems(
-      'price-test',
-      [
-        { url: 'https://p.test/cheap', title: 'Cheap', price: 10, currency: 'EUR' },
-        { url: 'https://p.test/dear', title: 'Dear', price: 30, currency: 'EUR' },
-      ],
-      'seed',
-    );
-    const cheap = (await app.inject({ url: '/items', query: { maxPrice: '20' } })).json().items;
-    expect(cheap.map((i: { title: string }) => i.title)).toEqual(['Cheap']);
-    const dear = (await app.inject({ url: '/items', query: { minPrice: '20' } })).json().items;
-    expect(dear.map((i: { title: string }) => i.title)).toEqual(['Dear']);
+    expect(q[0]).toMatchObject({ data: { publishedAt: '2026-12-12T22:28:07.000Z' } });
+    expect(q[0]).not.toHaveProperty('price');
+    expect(q[0]).not.toHaveProperty('currency');
   });
 
   it('lists stories first seen in the same run in source order (newest first)', async () => {
@@ -267,7 +254,7 @@ describe('re-scrape (persistence)', () => {
     const [before] = await db.select().from(schema.items).where(eq(schema.items.url, url));
     const etagBefore = (await app.inject('/feeds/ruv.xml')).headers.etag;
     // Exactly what the parser + schema produce for this story, so the content hash matches.
-    const item = { url, title: 'Tugþúsundir mótmæltu stjórn AfD', price: null, currency: null, publishedAt: new Date('2026-12-12T22:28:07Z') };
+    const item = { url, title: 'Tugþúsundir mótmæltu stjórn AfD', publishedAt: new Date('2026-12-12T22:28:07Z') };
 
     await new Promise((r) => setTimeout(r, 5));
     expect(await p.upsertItems('ruv', [item], 'seed')).toEqual({ new: 0, changed: 0 });

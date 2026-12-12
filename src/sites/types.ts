@@ -7,8 +7,6 @@ import { z } from 'zod';
 export const BaseItemSchema = z.object({
   url: z.string().url(),
   title: z.string().trim().min(1),
-  price: z.number().nonnegative().nullable(),
-  currency: z.string().length(3).nullable().default(null),
   /** Set only if the source exposes its own "last updated" date; otherwise updatedAt is derived from content changes. */
   sourceUpdatedAt: z.coerce.date().optional(),
 });

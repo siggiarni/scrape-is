@@ -18,8 +18,6 @@ export function parse(xml: string, _feedUrl: string): unknown[] {
       return {
         url: text('link') ?? text('guid'),
         title: text('title'),
-        price: null,
-        currency: null,
         publishedAt: pubDate,
       };
     });

@@ -47,10 +47,10 @@ test/              parser tests on saved HTML fixtures; API + persistence tests 
 | table       | purpose |
 |-------------|---------|
 | `jobs`      | One row per scrape: `status`, `trigger` (api/schedule), `stats`, `flagged` + `flag_reason`, `error`. The id matches the BullMQ job id. |
-| `items`     | One row per `(site, url)`: `title`, `price`, `currency`, plus site-specific fields in `data` (jsonb). Timestamps: `first_seen_at`, `updated_at` (last time the content hash changed), `last_seen_at`. |
+| `items`     | One row per `(site, url)`: `title`, plus site-specific fields in `data` (jsonb). Timestamps: `first_seen_at`, `updated_at` (last time the content hash changed), `last_seen_at`. |
 | `raw_pages` | Raw bodies for re-parsing (`STORE_RAW_HTML=true`). Stores one row per *distinct* body per URL: an identical re-fetch only bumps `last_fetched_at`. Only the newest `RAW_PAGES_KEEP` (default 3) versions per URL are kept, so the table's size is bounded by the number of URLs, not by the number of runs. |
 
-`updatedAt` is the time the scraped content last changed (e.g. a newsroom edits a headline). A site module whose source exposes a real modification date can return `sourceUpdatedAt`. A *publish* time is not that: the RÚV module keeps it as `publishedAt` in `data`. News items have no price, so `price`/`currency` are null for `ruv`.
+`updatedAt` is the time the scraped content last changed (e.g. a newsroom edits a headline). A site module whose source exposes a real modification date can return `sourceUpdatedAt`. A *publish* time is not that: the RÚV module keeps it as `publishedAt` in `data`.
 
 Switching from the earlier `example-shop` (books.toscrape.com) module? Its scheduler is removed automatically on the next worker start. Its old rows stay until you delete them: `DELETE FROM items WHERE site = 'example-shop'; DELETE FROM raw_pages WHERE site = 'example-shop';`
 
@@ -76,7 +76,7 @@ A run that fetched nothing at all (every start URL out of scope or disallowed by
 | `GET /health` | 200 when Postgres and Redis respond, otherwise 503 (each check times out after 2 s) |
 | `POST /jobs` | `{"target":"ruv"}` crawls the site's start URLs (and follows links if the site defines `discoverLinks`). `{"urls":[...], "followLinks"?: false}` scrapes specific URLs, routed to site modules by hostname (one job per site). Returns `202 {"jobs":[{id, site, status, href}]}`. The job is enqueued *before* its row is written, so a failed enqueue never leaves a phantom `queued` job. If Redis is unavailable the request fails fast with `503` (bounded at about 7 s: the enqueue timeout plus a check that the job did not land anyway). If only some sites could be enqueued, the response includes `failed: [...]` (with each job id, since a slow enqueue can still land). Send an `Idempotency-Key` header to make retries safe: the same key maps to the same job, so a retried request never creates a duplicate |
 | `GET /jobs/:id` | DB record (status, stats, flagged, error) plus live BullMQ state. If the record hasn't been written yet, the status is built from the queue |
-| `GET /items` | Filters: `site`, `q` (title contains), `minPrice`, `maxPrice`, `since` (firstSeenAt ≥), `updatedSince`, `limit` (1–100, default 20). Paginate with `cursor` and the returned `nextCursor` (keyset pagination, stable under inserts) |
+| `GET /items` | Filters: `site`, `q` (title contains), `since` (firstSeenAt ≥), `updatedSince`, `limit` (1–100, default 20). Paginate with `cursor` and the returned `nextCursor` (keyset pagination, stable under inserts) |
 | `GET /feeds/:site.xml` | RSS 2.0 feed of the 50 newest items: `guid` = item URL, `pubDate` = firstSeenAt. Sends a weak `ETag` and answers `If-None-Match` with `304`; `Cache-Control: max-age=300` |
 
 ```bash
@@ -117,7 +117,7 @@ The scheduled scrape runs hourly by default (`SCRAPE_CRON`, UTC). Schedulers are
 
 1. **Inspect it first.** Open DevTools → Network → Fetch/XHR and reload. If the data comes from a JSON API, scrape that instead of the HTML: point `startUrls` at the API, set `additionalMimeTypes: ['application/json']`, and have `parse` do `JSON.parse(body)`. Only use `renderer: 'playwright'` if the content exists only after JS runs and there's no API.
 2. Create `src/sites/<name>/`:
-   - `schema.ts`: extend `BaseItemSchema` (`url`, `title`, `price`, `currency`, optional `sourceUpdatedAt`) with site-specific fields, which are stored in `items.data`.
+   - `schema.ts`: extend `BaseItemSchema` (`url`, `title`, optional `sourceUpdatedAt`) with site-specific fields (e.g. `publishedAt`, or `price` for a shop), which are stored in `items.data`.
    - `parser.ts`: `parse(body, url): unknown[]`, a pure function with no I/O.
    - `crawler.ts`: `{ renderer, startUrls, discoverLinks?(body, url), maxPages?, additionalMimeTypes? }`.
 3. Register it in `src/sites/index.ts` (`name`, `title`, `homepage`, `domains`).

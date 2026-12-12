@@ -5,7 +5,6 @@ import {
   index,
   integer,
   jsonb,
-  numeric,
   pgTable,
   text,
   timestamp,
@@ -43,8 +42,6 @@ export const items = pgTable(
     site: text('site').notNull(),
     url: text('url').notNull(),
     title: text('title').notNull(),
-    price: numeric('price', { precision: 12, scale: 2, mode: 'number' }),
-    currency: text('currency'),
     /** Site-specific fields beyond the common columns. */
     data: jsonb('data').$type<Record<string, unknown>>().notNull().default({}),
     contentHash: text('content_hash').notNull(),

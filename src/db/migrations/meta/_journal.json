@@ -15,6 +15,13 @@
       "when": 1797112503345,
       "tag": "0001_raw_pages_dedup",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797116518344,
+      "tag": "0002_drop_price_currency",
+      "breakpoints": true
     }
   ]
 }

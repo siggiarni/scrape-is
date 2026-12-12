@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, ilike, lte, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gte, ilike, sql, type SQL } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { items } from '../../db/schema.js';
@@ -20,8 +20,6 @@ const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 const ItemsQuery = z.object({
   site: z.string().optional(),
   q: z.string().min(1).max(200).optional().describe('case-insensitive substring match on title'),
-  minPrice: z.coerce.number().nonnegative().optional(),
-  maxPrice: z.coerce.number().nonnegative().optional(),
   since: z.coerce.date().optional().describe('firstSeenAt >= since'),
   updatedSince: z.coerce.date().optional().describe('updatedAt >= updatedSince'),
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -34,8 +32,6 @@ export const itemRoutes: FastifyPluginAsyncZod<ApiDeps> = async (app, deps) => {
     const where: (SQL | undefined)[] = [
       q.site ? eq(items.site, q.site) : undefined,
       q.q ? ilike(items.title, `%${escapeLike(q.q)}%`) : undefined,
-      q.minPrice !== undefined ? gte(items.price, q.minPrice) : undefined,
-      q.maxPrice !== undefined ? lte(items.price, q.maxPrice) : undefined,
       q.since ? gte(items.firstSeenAt, q.since) : undefined,
       q.updatedSince ? gte(items.updatedAt, q.updatedSince) : undefined,
     ];

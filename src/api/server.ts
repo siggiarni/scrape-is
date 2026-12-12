@@ -57,7 +57,7 @@ export async function buildServer(deps: ApiDeps) {
         health: 'GET /health',
         createJob: 'POST /jobs  {"target":"<site>"} or {"urls":[...]}  (optional Idempotency-Key header)',
         jobStatus: 'GET /jobs/:id',
-        items: 'GET /items?site=&q=&minPrice=&maxPrice=&since=&updatedSince=&limit=&cursor=',
+        items: 'GET /items?site=&q=&since=&updatedSince=&limit=&cursor=',
         feed: 'GET /feeds/:site.xml',
       },
       sites: Object.values(sites).map((s) => ({
