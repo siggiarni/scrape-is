@@ -15,16 +15,31 @@ import { validateItems } from '../src/worker/validate.js';
 const pg = new PGlite();
 const db = drizzle(pg, { schema });
 const enqueued: { name: string; data: unknown; opts: unknown }[] = [];
-/** 'ok' | 'reject' (Redis error) | 'hang' (Redis down: BullMQ waits for readiness forever) */
-let queueMode: 'ok' | 'reject' | 'hang' = 'ok';
+/**
+ * 'ok' | 'reject' (Redis error) | 'hang' (Redis down: BullMQ waits for readiness forever)
+ * | 'slow' (add lands in Redis, but only after the API's enqueue timeout).
+ */
+let queueMode: 'ok' | 'reject' | 'hang' | 'slow' = 'ok';
+type FakeJob = { data: any; timestamp: number; attemptsMade: number; failedReason: string; processedOn?: number; finishedOn?: number; getState: () => Promise<string> };
+const queueJobs = new Map<string, FakeJob>();
 const fakeQueue = {
-  add: async (name: string, data: unknown, opts: unknown) => {
+  add: async (name: string, data: unknown, opts: { jobId: string }) => {
     if (queueMode === 'reject') throw new Error('Connection is closed');
     if (queueMode === 'hang') return new Promise<never>(() => {});
-    enqueued.push({ name, data, opts });
+    const land = () => {
+      // BullMQ semantics: adding an existing jobId is a no-op.
+      if (queueJobs.has(opts.jobId)) return;
+      queueJobs.set(opts.jobId, { data, timestamp: Date.now(), attemptsMade: 0, failedReason: '', getState: async () => 'waiting' });
+      enqueued.push({ name, data, opts });
+    };
+    if (queueMode === 'slow') {
+      setTimeout(land, 50); // lands in Redis while the API's add() call is still waiting on the network
+      return new Promise<never>(() => {});
+    }
+    land();
     return {} as never;
   },
-  getJob: async () => undefined,
+  getJob: async (id: string) => queueJobs.get(id),
 };
 let app: Awaited<ReturnType<typeof buildServer>>;
 
@@ -97,10 +112,57 @@ describe('POST /jobs', () => {
       const res = await app.inject({ method: 'POST', url: '/jobs', payload: { target: 'example-shop' } });
       queueMode = 'ok';
       expect(res.statusCode).toBe(503);
-      expect(res.json()).toMatchObject({ failed: [{ site: 'example-shop' }] });
+      expect(res.json()).toMatchObject({ failed: [{ site: 'example-shop', id: expect.any(String) }] });
       expect(Date.now() - t0).toBeLessThan(2_000); // bounded by enqueueTimeoutMs, not hanging
       expect(await countJobs()).toBe(before);
     }
+  });
+
+  it('treats an enqueue that timed out but landed anyway as success (no duplicate on retry)', async () => {
+    queueMode = 'slow';
+    const before = enqueued.length;
+    const res = await app.inject({ method: 'POST', url: '/jobs', payload: { target: 'example-shop' } });
+    queueMode = 'ok';
+    expect(res.statusCode).toBe(202);
+    expect(enqueued.length).toBe(before + 1);
+    const { id } = res.json().jobs[0];
+    expect((await app.inject(`/jobs/${id}`)).json()).toMatchObject({ id, status: 'queued' });
+  });
+
+  it('deduplicates retries that carry the same Idempotency-Key', async () => {
+    const before = enqueued.length;
+    const send = () =>
+      app.inject({ method: 'POST', url: '/jobs', headers: { 'idempotency-key': 'client-req-42' }, payload: { target: 'example-shop' } });
+    const a = await send();
+    const b = await send();
+    expect(a.statusCode).toBe(202);
+    expect(b.statusCode).toBe(202);
+    expect(b.json().jobs[0].id).toBe(a.json().jobs[0].id);
+    expect(enqueued.length).toBe(before + 1);
+    expect((await db.select().from(schema.jobs).where(eq(schema.jobs.id, a.json().jobs[0].id))).length).toBe(1);
+    // A different key is a different job.
+    const c = await app.inject({ method: 'POST', url: '/jobs', headers: { 'idempotency-key': 'client-req-43' }, payload: { target: 'example-shop' } });
+    expect(c.json().jobs[0].id).not.toBe(a.json().jobs[0].id);
+  });
+
+  it('GET falls back to the queue when the row is missing (enqueued, row insert failed)', async () => {
+    const id = '0f0f0f0f-0000-4000-8000-000000000001';
+    queueJobs.set(id, {
+      data: { site: 'example-shop', trigger: 'api' },
+      timestamp: Date.now(),
+      attemptsMade: 0,
+      failedReason: '',
+      getState: async () => 'waiting',
+    });
+    const res = await app.inject(`/jobs/${id}`);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      id,
+      site: 'example-shop',
+      status: 'queued',
+      urls: ['https://books.toscrape.com/catalogue/page-1.html'],
+      queue: { state: 'waiting' },
+    });
   });
 
   it('404s for unknown job ids', async () => {

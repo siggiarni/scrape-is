@@ -1,6 +1,6 @@
 import { DelayedError, UnrecoverableError, Worker, type Job } from 'bullmq';
 import { closeDb, db } from '../db/client.js';
-import { closeRedis, createRedis } from '../queue/connection.js';
+import { closeRedis, createRedis, retryUntilReady } from '../queue/connection.js';
 import { createScrapeQueue, SCRAPE_QUEUE, ScrapeJobDataSchema, type ScrapeJobData, type ScrapeJobResult } from '../queue/queues.js';
 import { config } from '../shared/config.js';
 import { logger } from '../shared/logger.js';
@@ -86,7 +86,13 @@ worker.on('failed', (job, err) => {
   log.error({ jobId: job.id, err, attemptsMade: job.attemptsMade, final }, 'scrape job failed');
   persistence.markFailed(job.id, err.message, final).catch((e) => log.error({ err: e }, 'could not record job failure'));
 });
-worker.on('error', (err) => log.error({ err }, 'worker error'));
+// BullMQ emits this on every reconnect attempt while Redis is down; log at most every 30s.
+let lastWorkerError = 0;
+worker.on('error', (err) => {
+  if (Date.now() - lastWorkerError < 30_000) return;
+  lastWorkerError = Date.now();
+  log.error({ err }, 'worker error');
+});
 
 let stopping = false;
 async function stop(signal: string): Promise<void> {
@@ -124,6 +130,17 @@ async function stop(signal: string): Promise<void> {
 process.on('SIGTERM', () => void stop('SIGTERM'));
 process.on('SIGINT', () => void stop('SIGINT'));
 
-await syncSchedules(scrapeQueue, log);
-log.info({ concurrency: config.WORKER_CONCURRENCY }, 'worker started');
-void worker.run();
+// The worker may start before Redis (compose, platform restarts). Wait for it instead of crashing; each
+// attempt is time-boxed because BullMQ can otherwise wait indefinitely for the connection to become ready.
+try {
+  await retryUntilReady('sync job schedulers', () => withTimeout(syncSchedules(scrapeQueue, log), 5_000, 'scheduler sync'), {
+    log,
+    signal: shutdown.signal,
+  });
+} catch (err) {
+  if (!shutdown.signal.aborted) throw err;
+}
+if (!shutdown.signal.aborted) {
+  log.info({ concurrency: config.WORKER_CONCURRENCY }, 'worker started');
+  void worker.run();
+}

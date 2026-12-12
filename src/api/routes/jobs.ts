@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -17,9 +17,36 @@ const CreateJobBody = z.union([
     .strict(),
 ]);
 
+const IdempotencyHeaders = z.object({
+  'idempotency-key': z.string().min(1).max(200).optional(),
+});
+
+/**
+ * Job id for a request. With an idempotency key it is derived deterministically (per site, since one request can
+ * create a job per site), so a retried request maps to the same BullMQ jobId and BullMQ ignores the duplicate add.
+ * Formatted as a UUID-shaped hex string: BullMQ rejects custom ids containing ':'.
+ */
+export function jobIdFor(siteName: string, idempotencyKey?: string): string {
+  if (!idempotencyKey) return randomUUID();
+  const h = createHash('sha256').update(`${idempotencyKey}\n${siteName}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+const QUEUE_STATE_TO_STATUS: Record<string, 'queued' | 'running' | 'completed' | 'failed'> = {
+  active: 'running',
+  completed: 'completed',
+  failed: 'failed',
+};
+
+const QUEUE_LOOKUP_TIMEOUT_MS = 2_000;
+
 export const jobRoutes: FastifyPluginAsyncZod<ApiDeps> = async (app, deps) => {
-  app.post('/jobs', { schema: { body: CreateJobBody } }, async (req, reply) => {
+  const getQueueJob = (id: string) =>
+    withTimeout(deps.queue.getJob(id), QUEUE_LOOKUP_TIMEOUT_MS, 'queue lookup').catch(() => undefined);
+
+  app.post('/jobs', { schema: { body: CreateJobBody, headers: IdempotencyHeaders } }, async (req, reply) => {
     const body = req.body;
+    const idempotencyKey = req.headers['idempotency-key'];
     const groups = new Map<SiteModule, string[] | undefined>();
 
     if ('target' in body) {
@@ -46,7 +73,7 @@ export const jobRoutes: FastifyPluginAsyncZod<ApiDeps> = async (app, deps) => {
     const created = [];
     const failed = [];
     for (const [site, urls] of groups) {
-      const id = randomUUID();
+      const id = jobIdFor(site.name, idempotencyKey);
       try {
         await withTimeout(
           deps.queue.add(
@@ -58,15 +85,23 @@ export const jobRoutes: FastifyPluginAsyncZod<ApiDeps> = async (app, deps) => {
           'enqueue',
         );
       } catch (err) {
-        req.log.error({ err, site: site.name }, 'enqueue failed');
-        failed.push({ site: site.name, error: 'queue unavailable' });
-        continue;
+        // A timeout doesn't cancel queue.add: the job may have landed anyway. Check before reporting failure.
+        if (!(await getQueueJob(id))) {
+          req.log.error({ err, site: site.name, jobId: id }, 'enqueue failed');
+          // The id is returned so a client can check GET /jobs/:id later: a slow add may still land after this.
+          failed.push({ site: site.name, id, error: 'queue unavailable' });
+          continue;
+        }
+        req.log.warn({ err, jobId: id }, 'enqueue reported an error but the job exists; treating as enqueued');
       }
+
+      const row = { id, site: site.name, trigger: 'api' as const, urls: urls ?? site.crawler.startUrls };
+      const insert = () => deps.db.insert(jobs).values(row).onConflictDoNothing();
       try {
-        await deps.db
-          .insert(jobs)
-          .values({ id, site: site.name, trigger: 'api', urls: urls ?? site.crawler.startUrls })
-          .onConflictDoNothing();
+        await insert().catch(async () => {
+          await new Promise((r) => setTimeout(r, 100));
+          await insert(); // one retry; GET /jobs/:id falls back to the queue if this fails too
+        });
       } catch (err) {
         req.log.warn({ err, jobId: id }, 'job enqueued but row insert failed; the worker will create it');
       }
@@ -82,19 +117,36 @@ export const jobRoutes: FastifyPluginAsyncZod<ApiDeps> = async (app, deps) => {
 
   app.get('/jobs/:id', { schema: { params: z.object({ id: z.string().min(1).max(200) }) } }, async (req, reply) => {
     const [row] = await deps.db.select().from(jobs).where(eq(jobs.id, req.params.id)).limit(1);
-    if (!row) return reply.status(404).send({ error: 'Not Found', message: 'job not found' });
+    const qJob = await getQueueJob(req.params.id);
+    const queue = qJob
+      ? {
+          state: await withTimeout(qJob.getState(), QUEUE_LOOKUP_TIMEOUT_MS, 'job state').catch(() => 'unknown'),
+          attemptsMade: qJob.attemptsMade,
+          failedReason: qJob.failedReason || null,
+          processedOn: qJob.processedOn ? new Date(qJob.processedOn) : null,
+        }
+      : null; // removed from Redis after retention (or Redis unavailable); the DB row is the durable record
 
-    const qJob = await deps.queue.getJob(row.id);
+    if (row) return { ...row, queue };
+    if (!qJob || !queue) return reply.status(404).send({ error: 'Not Found', message: 'job not found' });
+
+    // Enqueued, but its row hasn't been written yet (insert failed; the worker's ensureJob will create it).
+    const data = qJob.data;
     return {
-      ...row,
-      queue: qJob
-        ? {
-            state: await qJob.getState(),
-            attemptsMade: qJob.attemptsMade,
-            failedReason: qJob.failedReason || null,
-            processedOn: qJob.processedOn ? new Date(qJob.processedOn) : null,
-          }
-        : null, // removed from Redis after retention; the DB row is the durable record
+      id: req.params.id,
+      site: data.site,
+      trigger: data.trigger,
+      urls: data.urls ?? getSite(data.site)?.crawler.startUrls ?? [],
+      status: QUEUE_STATE_TO_STATUS[queue.state] ?? 'queued',
+      attempts: qJob.attemptsMade,
+      flagged: false,
+      flagReason: null,
+      stats: null,
+      error: null,
+      createdAt: new Date(qJob.timestamp),
+      startedAt: qJob.processedOn ? new Date(qJob.processedOn) : null,
+      finishedAt: qJob.finishedOn ? new Date(qJob.finishedOn) : null,
+      queue,
     };
   });
 };

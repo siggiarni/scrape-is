@@ -1,6 +1,6 @@
 import { Redis, type RedisOptions } from 'ioredis';
 import { config } from '../shared/config.js';
-import { logger } from '../shared/logger.js';
+import { logger, type Logger } from '../shared/logger.js';
 
 /**
  * Connection profiles:
@@ -38,4 +38,44 @@ export function createRedis(name: string, profile: keyof typeof PROFILES): Redis
 export async function closeRedis(client: Redis): Promise<void> {
   if (client.status !== 'ready') return client.disconnect();
   await Promise.race([client.quit(), new Promise((r) => setTimeout(r, 2_000))]).catch(() => client.disconnect());
+}
+
+export interface RetryUntilReadyOptions {
+  log: Pick<Logger, 'warn' | 'info'>;
+  /** Stop retrying (and reject with its reason) when aborted, e.g. SIGTERM during startup. */
+  signal?: AbortSignal;
+  initialDelayMs?: number;
+  maxDelayMs?: number;
+}
+
+/**
+ * Run a startup step that needs Redis (e.g. syncing job schedulers), retrying with exponential backoff
+ * until it succeeds. The worker uses a connection with bounded per-command retries, so a Redis that isn't
+ * up yet makes commands reject rather than hang; this turns that into "wait for Redis" instead of a crash.
+ */
+export async function retryUntilReady<T>(what: string, fn: () => Promise<T>, opts: RetryUntilReadyOptions): Promise<T> {
+  const { log, signal, initialDelayMs = 1_000, maxDelayMs = 30_000 } = opts;
+  for (let attempt = 1; ; attempt++) {
+    if (signal?.aborted) throw signal.reason;
+    try {
+      const result = await fn();
+      if (attempt > 1) log.info({ what, attempt }, 'redis available; startup step succeeded');
+      return result;
+    } catch (err) {
+      if (signal?.aborted) throw signal.reason;
+      const delayMs = Math.min(maxDelayMs, initialDelayMs * 2 ** (attempt - 1));
+      log.warn({ what, attempt, delayMs, err: (err as Error).message }, 'redis not ready; retrying startup step');
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          clearTimeout(t);
+          reject(signal!.reason);
+        };
+        const t = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, delayMs);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+  }
 }
