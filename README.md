@@ -14,6 +14,12 @@ The bundled example site module, `ruv`, collects the latest news from [RÚV](htt
 - **No JSON API is used**: the front page is a Next.js app whose JSON API lives under `/api/`, which robots.txt disallows.
 - **The RSS feed is used instead**: [`/rss/frettir`](https://www.ruv.is/rss/frettir) is an allowed, structured feed of the ~40 latest stories, offered for machine consumption. So the module reads that (Cheerio in XML mode) rather than parsing article HTML. One request per run.
 
+A second module, `mosfellingur`, follows the local paper [Mosfellingur](https://mosfellingur.is/frettir) and is an example of HTML scraping when no feed or API exists:
+
+- **robots.txt** is comments only (a content-signals preamble with no rules or signals), so nothing is disallowed.
+- **There's no RSS feed and no public API.** `/feed` and `/wp-json` 404 on the site and on its image host.
+- **The page is server-rendered.** `/frettir` contains the 12 newest stories as plain `<article>` markup. The publish date comes from `<time dateTime="YYYY-MM-DD">`. There's no pagination. One request per run.
+
 RÚV's content belongs to RÚV. The module stores only what the public feed exposes (title, link, publish time), and is meant for personal use; check RÚV's terms before republishing anything.
 
 ## Architecture
@@ -35,7 +41,7 @@ src/
 ├── api/           server.ts (Fastify, /health), index.ts (entry), routes/{jobs,items,feeds}.ts
 ├── worker/        worker.ts (BullMQ entry, shutdown), scheduler.ts (cron), run.ts (crawl runner),
 │                  persist.ts (DB writes), validate.ts (Zod validation + quality flagging), reparse.ts
-├── sites/         index.ts (registry), types.ts (SiteModule contract), ruv/{crawler,parser,schema}.ts
+├── sites/         index.ts (registry), types.ts (SiteModule contract), ruv/ and mosfellingur/{crawler,parser,schema}.ts
 ├── db/            client.ts, schema.ts, migrate.ts, migrations/
 ├── queue/         connection.ts (Redis), queues.ts (queue name + job payload types)
 └── shared/        config.ts (Zod env), logger.ts (pino), rate-limit.ts (per-domain limiter + robots.txt), timeout.ts

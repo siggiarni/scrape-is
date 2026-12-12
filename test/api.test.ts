@@ -74,7 +74,10 @@ describe('GET /', () => {
     expect(res.json()).toMatchObject({
       service: 'scraper-service',
       endpoints: { health: 'GET /health' },
-      sites: [{ name: 'ruv', feed: 'http://test.local/feeds/ruv.xml', items: 'http://test.local/items?site=ruv' }],
+      sites: [
+        { name: 'ruv', feed: 'http://test.local/feeds/ruv.xml', items: 'http://test.local/items?site=ruv' },
+        { name: 'mosfellingur', feed: 'http://test.local/feeds/mosfellingur.xml', items: 'http://test.local/items?site=mosfellingur' },
+      ],
     });
   });
 });

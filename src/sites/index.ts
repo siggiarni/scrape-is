@@ -2,6 +2,9 @@ import type { SiteModule } from './types.js';
 import { crawler as ruvCrawler } from './ruv/crawler.js';
 import { parse as ruvParse } from './ruv/parser.js';
 import { RuvItemSchema } from './ruv/schema.js';
+import { crawler as mosfellingurCrawler } from './mosfellingur/crawler.js';
+import { parse as mosfellingurParse } from './mosfellingur/parser.js';
+import { MosfellingurItemSchema } from './mosfellingur/schema.js';
 
 export type { SiteModule, CrawlerConfig, BaseItem } from './types.js';
 export { BaseItemSchema } from './types.js';
@@ -16,9 +19,20 @@ const ruv: SiteModule<typeof RuvItemSchema> = {
   schema: RuvItemSchema,
 };
 
+const mosfellingur: SiteModule<typeof MosfellingurItemSchema> = {
+  name: 'mosfellingur',
+  title: 'Mosfellingur fréttir',
+  homepage: 'https://mosfellingur.is/frettir',
+  domains: ['mosfellingur.is'],
+  crawler: mosfellingurCrawler,
+  parse: mosfellingurParse,
+  schema: MosfellingurItemSchema,
+};
+
 /** Registry: add new sites here. */
 export const sites: Record<string, SiteModule> = {
   [ruv.name]: ruv,
+  [mosfellingur.name]: mosfellingur,
 };
 
 export function getSite(name: string): SiteModule | undefined {
