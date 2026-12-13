@@ -21,7 +21,27 @@ const migrationsFolder = fileURLToPath(new URL('../src/db/migrations', import.me
 let hostSeq = 0;
 /** Unique host per test: ioredis-mock instances share one in-memory keyspace. */
 const uniqueHost = (name: string) => `${name}-${++hostSeq}.test`;
-const mockRedis = () => new RedisMock() as unknown as Redis;
+/**
+ * ioredis-mock 9's TIME is wrong: seconds are Math.round(Date.now()/1000) (up to 0.5s ahead) and
+ * microseconds come from process.hrtime() (unrelated to wall-clock time), so inside Lua the clock jumps
+ * back by up to ~1s about once a second. Real Redis is fine. Substitute a correct clock for the script's
+ * TIME call; the rest of the Lua runs unchanged.
+ */
+const LUA_TIME = "redis.call('TIME')";
+const mockRedis = () => {
+  const redis = new RedisMock() as unknown as Redis & { eval: (...a: unknown[]) => Promise<unknown> };
+  const evalWithBrokenClock = redis.eval.bind(redis);
+  redis.eval = (script: unknown, ...rest: unknown[]) => {
+    if (typeof script !== 'string' || !script.includes(LUA_TIME)) {
+      if (typeof script === 'string' && /TIME/.test(script)) throw new Error('script reads TIME in an unexpected form');
+      return evalWithBrokenClock(script, ...rest);
+    }
+    const now = Date.now();
+    const clock = `{'${Math.floor(now / 1000)}', '${(now % 1000) * 1000}'}`;
+    return evalWithBrokenClock(script.replace(LUA_TIME, clock), ...rest);
+  };
+  return redis as Redis;
+};
 /** Records when each wait() resolved, in resolution order. */
 async function timedWait(limiter: DomainRateLimiter, host: string, opts?: Parameters<DomainRateLimiter['wait']>[1]) {
   await limiter.wait(host, opts);
