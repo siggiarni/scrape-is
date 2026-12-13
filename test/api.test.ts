@@ -77,6 +77,7 @@ describe('GET /', () => {
       sites: [
         { name: 'ruv', feed: 'http://test.local/feeds/ruv.xml', items: 'http://test.local/items?site=ruv' },
         { name: 'mosfellingur', feed: 'http://test.local/feeds/mosfellingur.xml', items: 'http://test.local/items?site=mosfellingur' },
+        { name: 'vb', feed: 'http://test.local/feeds/vb.xml', items: 'http://test.local/items?site=vb' },
       ],
     });
   });

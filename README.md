@@ -20,6 +20,12 @@ A second module, `mosfellingur`, follows the local paper [Mosfellingur](https://
 - **There's no RSS feed and no public API.** `/feed` and `/wp-json` 404 on the site and on its image host.
 - **The page is server-rendered.** `/frettir` contains the 12 newest stories as plain `<article>` markup. The publish date comes from `<time dateTime="YYYY-MM-DD">`. There's no pagination. One request per run.
 
+A third module, `vb`, follows the news section of [Viðskiptablaðið](https://vb.is/frettir/) and is an example of filtering a site-wide feed:
+
+- **robots.txt** allows generic crawlers (`User-agent: *` / `Allow: /`) and sets `Content-Signal: search=yes, ai-train=no, use=reference`. Storing title, link and date to link back to stories is reference use. Nothing is used for AI training.
+- **The site-wide RSS feed is used**: [`/rss/`](https://vb.is/rss/) holds ~150 items covering several days, with no categories. The parser keeps items linking under `www.vb.is/frettir/` (about 90) and drops opinion (`/skodun/`), lifestyle (`/eftir-vinnu/`), people (`/folk/`) and Fiskifréttir (`fiskifrettir.vb.is`).
+- **Soft hyphens are stripped**: titles contain invisible U+00AD hyphenation hints, which would break title search. One request per run.
+
 RÚV's content belongs to RÚV. The module stores only what the public feed exposes (title, link, publish time), and is meant for personal use; check RÚV's terms before republishing anything.
 
 ## Architecture
@@ -41,7 +47,7 @@ src/
 ├── api/           server.ts (Fastify, /health), index.ts (entry), routes/{jobs,items,feeds}.ts
 ├── worker/        worker.ts (BullMQ entry, shutdown), scheduler.ts (cron), run.ts (crawl runner),
 │                  persist.ts (DB writes), validate.ts (Zod validation + quality flagging), reparse.ts
-├── sites/         index.ts (registry), types.ts (SiteModule contract), ruv/ and mosfellingur/{crawler,parser,schema}.ts
+├── sites/         index.ts (registry), types.ts (SiteModule contract), ruv/, mosfellingur/ and vb/{crawler,parser,schema}.ts
 ├── db/            client.ts, schema.ts, migrate.ts, migrations/
 ├── queue/         connection.ts (Redis), queues.ts (queue name + job payload types)
 └── shared/        config.ts (Zod env), logger.ts (pino), rate-limit.ts (per-domain limiter + robots.txt), timeout.ts

@@ -5,6 +5,9 @@ import { RuvItemSchema } from './ruv/schema.js';
 import { crawler as mosfellingurCrawler } from './mosfellingur/crawler.js';
 import { parse as mosfellingurParse } from './mosfellingur/parser.js';
 import { MosfellingurItemSchema } from './mosfellingur/schema.js';
+import { crawler as vbCrawler } from './vb/crawler.js';
+import { parse as vbParse } from './vb/parser.js';
+import { VbItemSchema } from './vb/schema.js';
 
 export type { SiteModule, CrawlerConfig, BaseItem } from './types.js';
 export { BaseItemSchema } from './types.js';
@@ -29,10 +32,21 @@ const mosfellingur: SiteModule<typeof MosfellingurItemSchema> = {
   schema: MosfellingurItemSchema,
 };
 
+const vb: SiteModule<typeof VbItemSchema> = {
+  name: 'vb',
+  title: 'Viðskiptablaðið fréttir',
+  homepage: 'https://vb.is/frettir/',
+  domains: ['vb.is'], // also matches www.vb.is
+  crawler: vbCrawler,
+  parse: vbParse,
+  schema: VbItemSchema,
+};
+
 /** Registry: add new sites here. */
 export const sites: Record<string, SiteModule> = {
   [ruv.name]: ruv,
   [mosfellingur.name]: mosfellingur,
+  [vb.name]: vb,
 };
 
 export function getSite(name: string): SiteModule | undefined {
