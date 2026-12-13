@@ -8,6 +8,9 @@ import { MosfellingurItemSchema } from './mosfellingur/schema.js';
 import { crawler as vbCrawler } from './vb/crawler.js';
 import { parse as vbParse } from './vb/parser.js';
 import { VbItemSchema } from './vb/schema.js';
+import { crawler as mannlifCrawler } from './mannlif/crawler.js';
+import { parse as mannlifParse } from './mannlif/parser.js';
+import { MannlifItemSchema } from './mannlif/schema.js';
 
 export type { SiteModule, CrawlerConfig, BaseItem } from './types.js';
 export { BaseItemSchema } from './types.js';
@@ -42,11 +45,22 @@ const vb: SiteModule<typeof VbItemSchema> = {
   schema: VbItemSchema,
 };
 
+const mannlif: SiteModule<typeof MannlifItemSchema> = {
+  name: 'mannlif',
+  title: 'Mannlíf innlent',
+  homepage: 'https://mannlif.is/innlent/',
+  domains: ['mannlif.is'],
+  crawler: mannlifCrawler,
+  parse: mannlifParse,
+  schema: MannlifItemSchema,
+};
+
 /** Registry: add new sites here. */
 export const sites: Record<string, SiteModule> = {
   [ruv.name]: ruv,
   [mosfellingur.name]: mosfellingur,
   [vb.name]: vb,
+  [mannlif.name]: mannlif,
 };
 
 export function getSite(name: string): SiteModule | undefined {

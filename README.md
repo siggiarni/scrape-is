@@ -26,6 +26,12 @@ A third module, `vb`, follows the news section of [Viðskiptablaðið](https://v
 - **The site-wide RSS feed is used**: [`/rss/`](https://vb.is/rss/) holds ~150 items covering several days, with no categories. The parser keeps items linking under `www.vb.is/frettir/` (about 90) and drops opinion (`/skodun/`), lifestyle (`/eftir-vinnu/`), people (`/folk/`) and Fiskifréttir (`fiskifrettir.vb.is`).
 - **Soft hyphens are stripped**: titles contain invisible U+00AD hyphenation hints, which would break title search. One request per run.
 
+A fourth module, `mannlif`, follows the domestic news ("Innlent") of [Mannlíf](https://mannlif.is/innlent/) and is an example of a per-section feed:
+
+- **robots.txt** allows generic crawlers, disallowing only `/accounts/`, `/abending/` (tip-offs) and one image query pattern.
+- **The section feed is used**: the site's main `/rss/` mixes sections, and its short-id links don't show the section. [`/rss/innlent/`](https://mannlif.is/rss/innlent/) carries only Innlent (~30 stories over several days), so no filtering is needed. One request per run.
+- **Tracking parameters are stripped**: feed links end in `?utm_medium=rss&section=innlent`. The link is each story's unique key, so the parser stores the clean URL (`https://mannlif.is/<id>/<slug>/`).
+
 RÚV's content belongs to RÚV. The module stores only what the public feed exposes (title, link, publish time), and is meant for personal use; check RÚV's terms before republishing anything.
 
 ## Architecture
@@ -47,7 +53,7 @@ src/
 ├── api/           server.ts (Fastify, /health), index.ts (entry), routes/{jobs,items,feeds}.ts
 ├── worker/        worker.ts (BullMQ entry, shutdown), scheduler.ts (cron), run.ts (crawl runner),
 │                  persist.ts (DB writes), validate.ts (Zod validation + quality flagging), reparse.ts
-├── sites/         index.ts (registry), types.ts (SiteModule contract), ruv/, mosfellingur/ and vb/{crawler,parser,schema}.ts
+├── sites/         index.ts (registry), types.ts (SiteModule contract), ruv/, mosfellingur/, vb/ and mannlif/{crawler,parser,schema}.ts
 ├── db/            client.ts, schema.ts, migrate.ts, migrations/
 ├── queue/         connection.ts (Redis), queues.ts (queue name + job payload types)
 └── shared/        config.ts (Zod env), logger.ts (pino), rate-limit.ts (per-domain limiter + robots.txt), timeout.ts
