@@ -79,6 +79,7 @@ describe('GET /', () => {
         { name: 'mosfellingur', feed: 'http://test.local/feeds/mosfellingur.xml', items: 'http://test.local/items?site=mosfellingur' },
         { name: 'vb', feed: 'http://test.local/feeds/vb.xml', items: 'http://test.local/items?site=vb' },
         { name: 'mannlif', feed: 'http://test.local/feeds/mannlif.xml', items: 'http://test.local/items?site=mannlif' },
+        { name: 'bb', feed: 'http://test.local/feeds/bb.xml', items: 'http://test.local/items?site=bb' },
       ],
     });
   });

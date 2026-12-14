@@ -11,6 +11,9 @@ import { VbItemSchema } from './vb/schema.js';
 import { crawler as mannlifCrawler } from './mannlif/crawler.js';
 import { parse as mannlifParse } from './mannlif/parser.js';
 import { MannlifItemSchema } from './mannlif/schema.js';
+import { crawler as bbCrawler } from './bb/crawler.js';
+import { parse as bbParse } from './bb/parser.js';
+import { BbItemSchema } from './bb/schema.js';
 
 export type { SiteModule, CrawlerConfig, BaseItem } from './types.js';
 export { BaseItemSchema } from './types.js';
@@ -55,12 +58,23 @@ const mannlif: SiteModule<typeof MannlifItemSchema> = {
   schema: MannlifItemSchema,
 };
 
+const bb: SiteModule<typeof BbItemSchema> = {
+  name: 'bb',
+  title: 'Bæjarins besta fréttir',
+  homepage: 'https://bb.is/flokkur/frettir/',
+  domains: ['bb.is'], // also matches www.bb.is
+  crawler: bbCrawler,
+  parse: bbParse,
+  schema: BbItemSchema,
+};
+
 /** Registry: add new sites here. */
 export const sites: Record<string, SiteModule> = {
   [ruv.name]: ruv,
   [mosfellingur.name]: mosfellingur,
   [vb.name]: vb,
   [mannlif.name]: mannlif,
+  [bb.name]: bb,
 };
 
 export function getSite(name: string): SiteModule | undefined {
